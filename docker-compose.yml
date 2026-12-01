@@ -99,10 +99,16 @@ services:
       dockerfile: src/Processor/Dockerfile
     image: midminusapp/processor:local
     environment:
+      Postgres__Host: postgres
+      Postgres__Database: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      Postgres__UserName: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      Postgres__Password: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       RabbitMQ__Host: rabbitmq
       RabbitMQ__UserName: ${RABBITMQ_USER:?set RABBITMQ_USER in .env}
       RabbitMQ__Password: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
     depends_on:
+      postgres:
+        condition: service_healthy
       rabbitmq:
         condition: service_healthy
     healthcheck:

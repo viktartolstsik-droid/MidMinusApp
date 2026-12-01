@@ -18,4 +18,7 @@ public sealed class RabbitMqOptions
 
     // Bounds both /ready's view of a reconnect and the pause before the next connection attempt.
     public TimeSpan ConnectTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    // A quorum queue returns a message immediately. Without this pause a database outage spends the delivery limit in one burst.
+    public TimeSpan RequeueDelay { get; set; } = TimeSpan.FromSeconds(2);
 }

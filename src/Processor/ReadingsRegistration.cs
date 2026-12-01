@@ -12,6 +12,7 @@ public static class ReadingsRegistration
             var postgres = provider.GetRequiredService<IOptions<PostgresOptions>>().Value;
             options.UseNpgsql(postgres.ConnectionString);
         });
+        services.AddSingleton<ReadingStore>();
         services.AddHostedService<ReadingsMigrator>();
         services.AddHealthChecks().AddCheck<PostgresHealthCheck>("postgres", tags: [RabbitMqRegistration.ReadyTag]);
         return services;

@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Contracts;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
@@ -6,7 +5,10 @@ using RabbitMQ.Client.Events;
 
 namespace Processor;
 
-public sealed class ReadingConsumer(IOptions<RabbitMqOptions> options, ILogger<ReadingConsumer> logger) : BackgroundService
+public sealed class ReadingConsumer(
+    IOptions<RabbitMqOptions> options,
+    ReadingStore store,
+    ILogger<ReadingConsumer> logger) : BackgroundService
 {
     private const ushort PrefetchCount = 1;
 
@@ -154,30 +156,45 @@ public sealed class ReadingConsumer(IOptions<RabbitMqOptions> options, ILogger<R
 
     private async Task HandleAsync(IChannel channel, BasicDeliverEventArgs delivery, CancellationToken stoppingToken)
     {
+        if (!ReadingPayload.TryRead(delivery.Body.Span, out var message) || message is null)
+        {
+            // Poison cannot become a row, so it is dead-lettered on the first delivery instead of spending the delivery limit.
+            logger.LogWarning("Rejected unreadable reading for delivery {DeliveryTag}", delivery.DeliveryTag);
+            await RejectAsync(channel, delivery.DeliveryTag, stoppingToken);
+            return;
+        }
+
         try
         {
-            var message = JsonSerializer.Deserialize<RawReadingMessage>(delivery.Body.Span, RawReadingTransport.JsonOptions);
-            if (message is null)
+            switch (await store.SaveAsync(message, stoppingToken))
             {
-                // Unreadable JSON is not acknowledged. Returning it lets the quorum delivery limit dead-letter it.
-                // Rejecting poison messages without requeue is the next task.
-                await ReturnAsync(channel, delivery.DeliveryTag, stoppingToken);
-                return;
+                case ReadingSaveResult.Stored:
+                    logger.LogInformation(
+                        "Stored reading messageId {MessageId} sourceId {SourceId}",
+                        message.MessageId,
+                        message.SourceId);
+                    await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stoppingToken);
+                    break;
+                case ReadingSaveResult.Duplicate:
+                    // The same poll was delivered again. The unique pair is already stored, so the redelivery is done.
+                    logger.LogInformation(
+                        "Duplicate reading messageId {MessageId} sourceId {SourceId}",
+                        message.MessageId,
+                        message.SourceId);
+                    await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stoppingToken);
+                    break;
+                case ReadingSaveResult.Rejected:
+                    await RejectAsync(channel, delivery.DeliveryTag, stoppingToken);
+                    break;
+                case ReadingSaveResult.Unavailable:
+                    logger.LogWarning(
+                        "Postgres unavailable for messageId {MessageId} sourceId {SourceId}; returning the delivery to the queue",
+                        message.MessageId,
+                        message.SourceId);
+                    await Task.Delay(_options.RequeueDelay, stoppingToken);
+                    await ReturnAsync(channel, delivery.DeliveryTag, stoppingToken);
+                    break;
             }
-
-            logger.LogInformation(
-                "Consumed reading messageId {MessageId} sourceId {SourceId}",
-                message.MessageId,
-                message.SourceId);
-
-            // Acknowledged as soon as the JSON is read, so the stand queue does not fill up before the database exists.
-            // The validate-and-dedupe task moves this ack to after a committed save.
-            await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stoppingToken);
-        }
-        catch (JsonException ex)
-        {
-            logger.LogWarning(ex, "Unreadable JSON for delivery {DeliveryTag}; returning it to the queue", delivery.DeliveryTag);
-            await ReturnAsync(channel, delivery.DeliveryTag, stoppingToken);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -185,7 +202,27 @@ public sealed class ReadingConsumer(IOptions<RabbitMqOptions> options, ILogger<R
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Failed to accept delivery {DeliveryTag}; returning it to the queue", delivery.DeliveryTag);
+            try
+            {
+                await Task.Delay(_options.RequeueDelay, CancellationToken.None);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
             await ReturnAsync(channel, delivery.DeliveryTag, CancellationToken.None);
+        }
+    }
+
+    private async Task RejectAsync(IChannel channel, ulong deliveryTag, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await channel.BasicNackAsync(deliveryTag, multiple: false, requeue: false, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogDebug(ex, "Rejecting delivery {DeliveryTag} failed", deliveryTag);
         }
     }
 

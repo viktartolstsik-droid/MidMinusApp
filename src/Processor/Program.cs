@@ -10,6 +10,7 @@ builder.Services.AddOptions<RabbitMqOptions>()
     .Validate(o => !string.IsNullOrWhiteSpace(o.Password), "RabbitMQ:Password is required.")
     .Validate(o => !string.IsNullOrWhiteSpace(o.Queue), "RabbitMQ:Queue is required.")
     .Validate(o => o.ConnectTimeout > TimeSpan.Zero, "RabbitMQ:ConnectTimeout must be positive.")
+    .Validate(o => o.RequeueDelay >= TimeSpan.Zero, "RabbitMQ:RequeueDelay must not be negative.")
     .ValidateOnStart();
 
 builder.Services.AddOptions<PostgresOptions>()

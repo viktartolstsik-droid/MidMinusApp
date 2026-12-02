@@ -1,8 +1,12 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Contracts;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
 using Testcontainers.RabbitMq;
@@ -24,26 +28,19 @@ public sealed class RabbitMqFixture : IAsyncLifetime
     public Task DisposeAsync() => Container.DisposeAsync().AsTask();
 }
 
-public sealed class ReadingConsumerTests(RabbitMqFixture rabbit) : IClassFixture<RabbitMqFixture>
+public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture postgres)
+    : IClassFixture<RabbitMqFixture>, IClassFixture<PostgresFixture>
 {
     private static readonly DateTimeOffset IngestedAt = new(2026, 11, 30, 7, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public async Task ReadableJson_IsAcknowledgedAndLogged()
+    public async Task ReadableJson_IsStoredAndAcknowledged()
     {
         var queue = $"test.{Guid.NewGuid():N}";
-        var message = new RawReadingMessage(
-            MessageId: Guid.NewGuid(),
-            IngestedAt: IngestedAt,
-            SourceId: "Kitchen:air_quality.co2",
-            Location: "Kitchen",
-            Type: "air_quality.co2",
-            Value: 640m,
-            Unit: null,
-            RawPayload: null);
-
+        var message = Sample($"Kitchen:air_quality.co2:{Guid.NewGuid():N}", "air_quality.co2", IngestedAt, 640m);
+        await using var provider = await CreateDatabaseAsync();
         var logger = new CollectingLogger<ReadingConsumer>();
-        var consumer = CreateConsumer(queue, logger);
+        var consumer = CreateConsumer(queue, logger, provider);
         await consumer.StartAsync(CancellationToken.None);
         try
         {
@@ -51,8 +48,98 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit) : IClassFixture
             var health = await new RabbitMqHealthCheck(consumer).CheckHealthAsync(new HealthCheckContext());
             Assert.Equal(HealthStatus.Healthy, health.Status);
 
-            await PublishAsync(queue, JsonSerializer.SerializeToUtf8Bytes(message, RawReadingTransport.JsonOptions));
-            await WaitUntilAsync(() => logger.Contains($"messageId {message.MessageId}") && logger.Contains($"sourceId {message.SourceId}"));
+            await PublishAsync(queue, Serialize(message));
+            await WaitUntilAsync(() => logger.Contains($"Stored reading messageId {message.MessageId}"));
+            await WaitUntilSettledAsync(queue);
+
+            var row = await LoadAsync(provider, message.SourceId, message.IngestedAt);
+            Assert.Equal(message.Location, row.Location);
+            Assert.Equal(message.Type, row.Type);
+            Assert.Equal(message.Value, row.Value);
+            Assert.Null(row.Unit);
+            Assert.NotEqual(Guid.Empty, row.Id);
+            Assert.NotEqual(default, row.CreatedAt);
+            Assert.Null(await PeekDeadLetterAsync(queue));
+        }
+        finally
+        {
+            await consumer.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task SameSourceAndIngestedAt_AcknowledgesTheSecondDelivery()
+    {
+        var queue = $"test.{Guid.NewGuid():N}";
+        var first = Sample($"Hall:motion:{Guid.NewGuid():N}", "motion", IngestedAt, 0m);
+        var second = first with { MessageId = Guid.NewGuid() };
+        await using var provider = await CreateDatabaseAsync();
+        var logger = new CollectingLogger<ReadingConsumer>();
+        var consumer = CreateConsumer(queue, logger, provider);
+        await consumer.StartAsync(CancellationToken.None);
+        try
+        {
+            await WaitUntilAsync(() => consumer.IsConnected);
+            await PublishAsync(queue, Serialize(first));
+            await PublishAsync(queue, Serialize(second));
+            await WaitUntilAsync(() => logger.Contains($"Duplicate reading messageId {second.MessageId}"));
+            await WaitUntilSettledAsync(queue);
+
+            Assert.Equal(1, await CountAsync(provider, first.SourceId));
+            Assert.Equal(0m, (await LoadAsync(provider, first.SourceId, first.IngestedAt)).Value);
+            Assert.Null(await PeekDeadLetterAsync(queue));
+        }
+        finally
+        {
+            await consumer.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task TwoPolls_SameValueDifferentIngestedAt_StoresTwoRows()
+    {
+        var queue = $"test.{Guid.NewGuid():N}";
+        var sourceId = $"Hall:motion:{Guid.NewGuid():N}";
+        var first = Sample(sourceId, "motion", IngestedAt, 1m);
+        var second = Sample(sourceId, "motion", IngestedAt.AddMinutes(1), 1m);
+        await using var provider = await CreateDatabaseAsync();
+        var logger = new CollectingLogger<ReadingConsumer>();
+        var consumer = CreateConsumer(queue, logger, provider);
+        await consumer.StartAsync(CancellationToken.None);
+        try
+        {
+            await WaitUntilAsync(() => consumer.IsConnected);
+            await PublishAsync(queue, Serialize(first));
+            await PublishAsync(queue, Serialize(second));
+            await WaitUntilAsync(() => logger.Contains($"Stored reading messageId {second.MessageId}"));
+            await WaitUntilSettledAsync(queue);
+
+            Assert.Equal(2, await CountAsync(provider, first.SourceId));
+            Assert.Null(await PeekDeadLetterAsync(queue));
+        }
+        finally
+        {
+            await consumer.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task UnreadableJson_GoesToDeadLetterOnFirstDelivery()
+    {
+        var queue = $"test.{Guid.NewGuid():N}";
+        var logger = new CollectingLogger<ReadingConsumer>();
+        await using var provider = await CreateDatabaseAsync();
+        var consumer = CreateConsumer(queue, logger, provider);
+        await consumer.StartAsync(CancellationToken.None);
+        try
+        {
+            await WaitUntilAsync(() => consumer.IsConnected);
+            await PublishAsync(queue, "not-json"u8.ToArray());
+
+            var deadLetter = await WaitForDeadLetterAsync(queue);
+            Assert.Equal("not-json", Encoding.UTF8.GetString(deadLetter.Body.Span));
+            Assert.True(DeliveryCount(deadLetter) < RawReadingTransport.DeliveryLimit);
+            Assert.DoesNotContain(logger.Snapshot(), message => message.Contains("Stored reading", StringComparison.Ordinal));
             await WaitUntilSettledAsync(queue);
         }
         finally
@@ -62,20 +149,27 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit) : IClassFixture
     }
 
     [Fact]
-    public async Task UnreadableJson_IsNotAcknowledged()
+    public async Task MissingRequiredField_GoesToDeadLetterOnFirstDelivery()
     {
         var queue = $"test.{Guid.NewGuid():N}";
+        var message = Sample($"Kitchen:energy:{Guid.NewGuid():N}", "energy", IngestedAt, 12m);
+        var node = JsonNode.Parse(JsonSerializer.Serialize(message, RawReadingTransport.JsonOptions))!.AsObject();
+        node.Remove("location");
+        var body = Encoding.UTF8.GetBytes(node.ToJsonString());
+
         var logger = new CollectingLogger<ReadingConsumer>();
-        var consumer = CreateConsumer(queue, logger);
+        await using var provider = await CreateDatabaseAsync();
+        var consumer = CreateConsumer(queue, logger, provider);
         await consumer.StartAsync(CancellationToken.None);
         try
         {
             await WaitUntilAsync(() => consumer.IsConnected);
-            await PublishAsync(queue, "not-json"u8.ToArray());
+            await PublishAsync(queue, body);
 
             var deadLetter = await WaitForDeadLetterAsync(queue);
-            Assert.Equal("not-json", Encoding.UTF8.GetString(deadLetter.Body.Span));
-            Assert.DoesNotContain(logger.Snapshot(), message => message.Contains("Consumed reading", StringComparison.Ordinal));
+            Assert.Equal(Encoding.UTF8.GetString(body), Encoding.UTF8.GetString(deadLetter.Body.Span));
+            Assert.True(DeliveryCount(deadLetter) < RawReadingTransport.DeliveryLimit);
+            Assert.Equal(0, await CountAsync(provider, message.SourceId));
             await WaitUntilSettledAsync(queue);
         }
         finally
@@ -88,6 +182,10 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit) : IClassFixture
     public async Task UnreachableBroker_ReadyIsUnhealthy()
     {
         var logger = new CollectingLogger<ReadingConsumer>();
+        var services = new ServiceCollection();
+        services.AddDbContextFactory<ReadingsDbContext>(options => options.UseNpgsql(
+            "Host=127.0.0.1;Port=1;Database=midminus;Username=midminus;Password=change-me;Timeout=1"));
+        await using var provider = services.BuildServiceProvider();
         var consumer = new ReadingConsumer(
             Options.Create(new RabbitMqOptions
             {
@@ -98,6 +196,7 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit) : IClassFixture
                 Queue = "unused",
                 ConnectTimeout = TimeSpan.FromSeconds(1),
             }),
+            new ReadingStore(provider.GetRequiredService<IDbContextFactory<ReadingsDbContext>>(), NullLogger<ReadingStore>.Instance),
             logger);
         await consumer.StartAsync(CancellationToken.None);
         try
@@ -113,7 +212,7 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit) : IClassFixture
         }
     }
 
-    private ReadingConsumer CreateConsumer(string queue, CollectingLogger<ReadingConsumer> logger) =>
+    private ReadingConsumer CreateConsumer(string queue, CollectingLogger<ReadingConsumer> logger, ServiceProvider provider) =>
         new(
             Options.Create(new RabbitMqOptions
             {
@@ -124,7 +223,55 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit) : IClassFixture
                 Queue = queue,
                 ConnectTimeout = TimeSpan.FromSeconds(5),
             }),
+            new ReadingStore(provider.GetRequiredService<IDbContextFactory<ReadingsDbContext>>(), NullLogger<ReadingStore>.Instance),
             logger);
+
+    private async Task<ServiceProvider> CreateDatabaseAsync()
+    {
+        var services = new ServiceCollection();
+        services.AddDbContextFactory<ReadingsDbContext>(options => options.UseNpgsql(postgres.Container.GetConnectionString()));
+        var provider = services.BuildServiceProvider();
+        await using var db = await provider.GetRequiredService<IDbContextFactory<ReadingsDbContext>>().CreateDbContextAsync();
+        await db.Database.MigrateAsync();
+        return provider;
+    }
+
+    private static async Task<Reading> LoadAsync(ServiceProvider provider, string sourceId, DateTimeOffset ingestedAt)
+    {
+        await using var db = await provider.GetRequiredService<IDbContextFactory<ReadingsDbContext>>().CreateDbContextAsync();
+        return await db.Readings.SingleAsync(row => row.SourceId == sourceId && row.IngestedAt == ingestedAt);
+    }
+
+    private static async Task<int> CountAsync(ServiceProvider provider, string sourceId)
+    {
+        await using var db = await provider.GetRequiredService<IDbContextFactory<ReadingsDbContext>>().CreateDbContextAsync();
+        return await db.Readings.CountAsync(row => row.SourceId == sourceId);
+    }
+
+    private static RawReadingMessage Sample(string sourceId, string type, DateTimeOffset ingestedAt, decimal value) => new(
+        MessageId: Guid.NewGuid(),
+        IngestedAt: ingestedAt,
+        SourceId: sourceId,
+        Location: sourceId.Split(':')[0],
+        Type: type,
+        Value: value,
+        Unit: null,
+        RawPayload: null);
+
+    private static byte[] Serialize(RawReadingMessage message) =>
+        JsonSerializer.SerializeToUtf8Bytes(message, RawReadingTransport.JsonOptions);
+
+    private static long DeliveryCount(BasicGetResult delivery)
+    {
+        if (delivery.BasicProperties.Headers is not { } headers
+            || !headers.TryGetValue("x-delivery-count", out var value)
+            || value is null)
+        {
+            return 0;
+        }
+
+        return Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture);
+    }
 
     private async Task PublishAsync(string queue, byte[] body)
     {
@@ -152,6 +299,13 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit) : IClassFixture
         }
 
         throw new TimeoutException($"No message reached {deadLetterQueue}.");
+    }
+
+    private async Task<BasicGetResult?> PeekDeadLetterAsync(string queue)
+    {
+        await using var connection = await ConnectAsync();
+        await using var channel = await connection.CreateChannelAsync();
+        return await channel.BasicGetAsync(RawReadingTransport.DeadLetterQueueFor(queue), autoAck: false);
     }
 
     private async Task WaitUntilSettledAsync(string queue)

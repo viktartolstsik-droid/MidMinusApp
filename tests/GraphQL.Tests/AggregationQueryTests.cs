@@ -16,6 +16,8 @@ public sealed class AggregationFixture : IAsyncLifetime
 
     public static readonly DateTimeOffset To = new(2026, 6, 1, 11, 30, 0, TimeSpan.Zero);
 
+    public static readonly DateTimeOffset TieAt = new(2026, 7, 1, 12, 0, 0, TimeSpan.Zero);
+
     public PostgreSqlContainer Container { get; } = new PostgreSqlBuilder("postgres:16-alpine")
         .WithDatabase("midminus")
         .WithUsername("midminus")
@@ -44,7 +46,10 @@ public sealed class AggregationFixture : IAsyncLifetime
                 Row("kitchen", "air_quality.co2", 600m, new DateTimeOffset(2026, 6, 1, 11, 20, 0, TimeSpan.Zero)),
                 Row("kitchen", "air_quality.co2", 1m, To.AddSeconds(1)),
                 Row("hall", "air_quality.pm25", 4m, new DateTimeOffset(2026, 6, 1, 10, 30, 0, TimeSpan.Zero)),
-                Row("hall", "air_quality.pm25", 6m, To));
+                Row("hall", "air_quality.pm25", 6m, To),
+                Row("kitchen", "air_quality.co2", 10m, TieAt, Guid.Parse("00000000-0000-0000-0000-000000000001")),
+                Row("kitchen", "air_quality.pm25", 20m, TieAt, Guid.Parse("00000000-0000-0000-0000-000000000002")),
+                Row("hall", "air_quality.co2", 30m, TieAt, Guid.Parse("00000000-0000-0000-0000-000000000003")));
             await db.SaveChangesAsync();
         }
 
@@ -74,9 +79,9 @@ public sealed class AggregationFixture : IAsyncLifetime
         await Container.DisposeAsync();
     }
 
-    private static ProcessorReading Row(string location, string type, decimal value, DateTimeOffset ingestedAt) => new()
+    private static ProcessorReading Row(string location, string type, decimal value, DateTimeOffset ingestedAt, Guid? id = null) => new()
     {
-        Id = Guid.NewGuid(),
+        Id = id ?? Guid.NewGuid(),
         SourceId = $"{location}:{type}",
         Location = location,
         Type = type,
@@ -189,6 +194,198 @@ public sealed class AggregationQueryTests(AggregationFixture postgres) : IClassF
         Assert.Equal(15.5m, kitchen.Avg);
         Assert.Equal(20m, kitchen.LatestValue);
         Assert.Equal(new DateTimeOffset(2026, 6, 1, 11, 15, 0, TimeSpan.Zero), kitchen.LatestAt);
+    }
+
+    [Fact]
+    public async Task SameInstantWindow_WithDifferentOffsets_ReturnsTheSameRows()
+    {
+        var executor = await postgres.Provider!.GetRequestExecutorAsync();
+        var utc = await ByType(executor, "2026-06-01T10:00:00Z", "2026-06-01T11:30:00Z");
+        var plus = await ByType(executor, "2026-06-01T13:00:00+03:00", "2026-06-01T14:30:00+03:00");
+        var minus = await ByType(executor, "2026-06-01T05:00:00-05:00", "2026-06-01T06:30:00-05:00");
+
+        Assert.Equal(utc, plus);
+        Assert.Equal(utc, minus);
+        Assert.Equal(500m, utc.Single(row => row.Type == "air_quality.co2").Avg);
+    }
+
+    [Fact]
+    public async Task EmptyWindow_ReturnsNoRows()
+    {
+        var executor = await postgres.Provider!.GetRequestExecutorAsync();
+        var rows = await ByType(executor, "2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z");
+        Assert.Empty(rows);
+    }
+
+    [Fact]
+    public async Task LocationAndTypeTogether_KeepOnlyThatSeries()
+    {
+        var executor = await postgres.Provider!.GetRequestExecutorAsync();
+        var result = await executor.ExecuteAsync("""
+            query {
+              aggregationsByTime(
+                from: "2026-06-01T10:00:00Z"
+                to: "2026-06-01T11:30:00Z"
+                location: "kitchen"
+                type: "air_quality.pm25"
+              ) {
+                bucketStart
+                location
+                type
+                avg
+                min
+                max
+                count
+              }
+            }
+            """);
+
+        using var document = Json(result);
+        var rows = TimeRows(document.RootElement.GetProperty("data").GetProperty("aggregationsByTime"));
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, row => Assert.Equal(("kitchen", "air_quality.pm25"), (row.Location, row.Type)));
+        Assert.Equal(3, rows.Single(row => row.BucketStart == AggregationFixture.From).Count);
+        Assert.Equal(1, rows.Single(row => row.BucketStart == AggregationFixture.From.AddHours(1)).Count);
+    }
+
+    [Fact]
+    public async Task SameTimestamp_UsesHigherIdAsLatest()
+    {
+        var executor = await postgres.Provider!.GetRequestExecutorAsync();
+        var at = "2026-07-01T12:00:00Z";
+        var byLocation = await executor.ExecuteAsync($$"""
+            query {
+              aggregationsByLocation(from: "{{at}}", to: "{{at}}") {
+                location
+                count
+                latestValue
+                latestAt
+                avg
+                min
+                max
+              }
+            }
+            """);
+        var byType = await executor.ExecuteAsync($$"""
+            query {
+              aggregationsByType(from: "{{at}}", to: "{{at}}") {
+                type
+                count
+                latestValue
+                latestAt
+                avg
+                min
+                max
+              }
+            }
+            """);
+
+        using var locationDocument = Json(byLocation);
+        using var typeDocument = Json(byType);
+        var locations = LocationRows(locationDocument.RootElement.GetProperty("data").GetProperty("aggregationsByLocation"));
+        var types = TypeRows(typeDocument.RootElement.GetProperty("data").GetProperty("aggregationsByType"));
+
+        Assert.Equal(20m, locations.Single(row => row.Location == "kitchen").LatestValue);
+        Assert.Equal(2, locations.Single(row => row.Location == "kitchen").Count);
+        Assert.Equal(30m, types.Single(row => row.Type == "air_quality.co2").LatestValue);
+        Assert.Equal(2, types.Single(row => row.Type == "air_quality.co2").Count);
+    }
+
+    [Fact]
+    public async Task ReversedWindow_IsRejectedOnEveryAggregation()
+    {
+        var executor = await postgres.Provider!.GetRequestExecutorAsync();
+        foreach (var field in new[] { "aggregationsByTime", "aggregationsByLocation", "aggregationsByType" })
+        {
+            var result = await executor.ExecuteAsync($$"""
+                query {
+                  {{field}}(from: "2026-06-02T00:00:00Z", to: "2026-06-01T00:00:00Z") {
+                    __typename
+                  }
+                }
+                """);
+            var operation = result.ExpectOperationResult();
+            Assert.Contains(operation.Errors!, error => error.Message.Contains("from must not be after to"));
+        }
+    }
+
+    [Fact]
+    public async Task HourWindow_IsCappedAt31Days_AndDayWindow_At366()
+    {
+        var executor = await postgres.Provider!.GetRequestExecutorAsync();
+
+        var tooManyHours = await executor.ExecuteAsync("""
+            query {
+              aggregationsByTime(
+                from: "2026-08-01T00:00:00Z"
+                to: "2026-09-02T00:00:00Z"
+                bucket: HOUR
+              ) { count }
+            }
+            """);
+        Assert.Contains(
+            tooManyHours.ExpectOperationResult().Errors!,
+            error => error.Message.Contains("31"));
+
+        var oneMonthOfHours = await executor.ExecuteAsync("""
+            query {
+              aggregationsByTime(
+                from: "2026-08-01T00:00:00Z"
+                to: "2026-09-01T00:00:00Z"
+                bucket: HOUR
+              ) { count }
+            }
+            """);
+        using (var allowed = Json(oneMonthOfHours))
+        {
+            Assert.Equal(0, allowed.RootElement.GetProperty("data").GetProperty("aggregationsByTime").GetArrayLength());
+        }
+
+        var oneMonthOfDays = await executor.ExecuteAsync("""
+            query {
+              aggregationsByTime(
+                from: "2026-08-01T00:00:00Z"
+                to: "2026-09-02T00:00:00Z"
+                bucket: DAY
+              ) { count }
+            }
+            """);
+        using (var allowedDays = Json(oneMonthOfDays))
+        {
+            Assert.Equal(0, allowedDays.RootElement.GetProperty("data").GetProperty("aggregationsByTime").GetArrayLength());
+        }
+
+        var tooManyDays = await executor.ExecuteAsync("""
+            query {
+              aggregationsByTime(
+                from: "2026-08-01T00:00:00Z"
+                to: "2027-08-02T00:00:01Z"
+                bucket: DAY
+              ) { count }
+            }
+            """);
+        Assert.Contains(
+            tooManyDays.ExpectOperationResult().Errors!,
+            error => error.Message.Contains("366"));
+    }
+
+    private static async Task<List<TypeRow>> ByType(IRequestExecutor executor, string from, string to)
+    {
+        var result = await executor.ExecuteAsync($$"""
+            query {
+              aggregationsByType(from: "{{from}}", to: "{{to}}") {
+                type
+                avg
+                min
+                max
+                count
+                latestValue
+                latestAt
+              }
+            }
+            """);
+        using var document = Json(result);
+        return TypeRows(document.RootElement.GetProperty("data").GetProperty("aggregationsByType"));
     }
 
     private static async Task<List<TimeRow>> TimeSql(

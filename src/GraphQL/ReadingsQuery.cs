@@ -1,3 +1,4 @@
+using HotChocolate;
 using HotChocolate.Data;
 using HotChocolate.Types;
 using Microsoft.EntityFrameworkCore;
@@ -6,6 +7,10 @@ namespace GraphQL;
 
 public sealed class ReadingsQuery
 {
+    public static readonly TimeSpan MaxHourWindow = TimeSpan.FromDays(31);
+
+    public static readonly TimeSpan MaxDayWindow = TimeSpan.FromDays(366);
+
     [UsePaging(MaxPageSize = 100, DefaultPageSize = 20, IncludeTotalCount = true)]
     [UseProjection]
     [UseFiltering]
@@ -30,7 +35,7 @@ public sealed class ReadingsQuery
             .FirstOrDefaultAsync(cancellationToken);
     }
 
-    public Task<IReadOnlyList<TimeAggregation>> GetAggregationsByTime(
+    public Task<List<TimeAggregation>> GetAggregationsByTime(
         DateTimeOffset from,
         DateTimeOffset to,
         ReadingsDbContext db,
@@ -39,7 +44,13 @@ public sealed class ReadingsQuery
         string? type = null,
         TimeBucket bucket = TimeBucket.Hour)
     {
-        var rows = InWindow(db, from, to, location, type);
+        var max = bucket switch
+        {
+            TimeBucket.Hour => MaxHourWindow,
+            TimeBucket.Day => MaxDayWindow,
+            _ => throw new ArgumentOutOfRangeException(nameof(bucket), bucket, "Unknown time bucket."),
+        };
+        var rows = InWindow(db, from, to, location, type, max);
         var grouped = bucket switch
         {
             TimeBucket.Hour => ByTime(rows, "hour"),
@@ -47,10 +58,10 @@ public sealed class ReadingsQuery
             _ => throw new ArgumentOutOfRangeException(nameof(bucket), bucket, "Unknown time bucket."),
         };
 
-        return ToListAsync(grouped, cancellationToken);
+        return grouped.ToListAsync(cancellationToken);
     }
 
-    public Task<IReadOnlyList<LocationAggregation>> GetAggregationsByLocation(
+    public Task<List<LocationAggregation>> GetAggregationsByLocation(
         DateTimeOffset from,
         DateTimeOffset to,
         ReadingsDbContext db,
@@ -76,10 +87,10 @@ public sealed class ReadingsQuery
             })
             .OrderBy(row => row.Location);
 
-        return ToListAsync(grouped, cancellationToken);
+        return grouped.ToListAsync(cancellationToken);
     }
 
-    public Task<IReadOnlyList<TypeAggregation>> GetAggregationsByType(
+    public Task<List<TypeAggregation>> GetAggregationsByType(
         DateTimeOffset from,
         DateTimeOffset to,
         ReadingsDbContext db,
@@ -105,7 +116,7 @@ public sealed class ReadingsQuery
             })
             .OrderBy(row => row.Type);
 
-        return ToListAsync(grouped, cancellationToken);
+        return grouped.ToListAsync(cancellationToken);
     }
 
     private static IQueryable<Reading> InWindow(
@@ -113,9 +124,22 @@ public sealed class ReadingsQuery
         DateTimeOffset from,
         DateTimeOffset to,
         string? location,
-        string? type)
+        string? type,
+        TimeSpan? maxSpan = null)
     {
-        var query = db.Readings.Where(row => row.IngestedAt >= from && row.IngestedAt <= to);
+        var start = from.ToUniversalTime();
+        var end = to.ToUniversalTime();
+        if (start > end)
+        {
+            throw new GraphQLException("from must not be after to.");
+        }
+
+        if (maxSpan is TimeSpan limit && end - start > limit)
+        {
+            throw new GraphQLException($"Window must not exceed {limit.TotalDays:0} days.");
+        }
+
+        var query = db.Readings.Where(row => row.IngestedAt >= start && row.IngestedAt <= end);
         if (location is not null)
         {
             query = query.Where(row => row.Location == location);
@@ -150,9 +174,4 @@ public sealed class ReadingsQuery
             .OrderBy(row => row.BucketStart)
             .ThenBy(row => row.Location)
             .ThenBy(row => row.Type);
-
-    private static async Task<IReadOnlyList<T>> ToListAsync<T>(
-        IQueryable<T> query,
-        CancellationToken cancellationToken) =>
-        await query.ToListAsync(cancellationToken);
 }

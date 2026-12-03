@@ -127,6 +127,37 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  graphql:
+    build:
+      context: .
+      dockerfile: src/GraphQL/Dockerfile
+    image: midminusapp/graphql:local
+    ports:
+      - "5001:8080"
+    environment:
+      Postgres__Host: postgres
+      Postgres__Database: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      Postgres__UserName: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      Postgres__Password: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # The aspnet base image ships without curl/wget.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080 &&
+          printf 'GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          head -n 1 <&3 | grep -q ' 200 '
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
 volumes:
   pgdata:
   rabbitmqdata:

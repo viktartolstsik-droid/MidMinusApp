@@ -23,19 +23,26 @@ public sealed class ReadingReads
                 $"limit must be between 1 and {ReadingsRegistration.MaxPageSize}.");
         }
 
-        var filtered = Filtered(db, location, type, from, to);
-        var total = await filtered.CountAsync(cancellationToken);
-        var page = filtered;
+        DateTimeOffset? afterAt = null;
+        var afterId = Guid.Empty;
         if (!string.IsNullOrWhiteSpace(after))
         {
-            if (!ReadingCursor.TryDecode(after, out var ingestedAt, out var id))
+            if (!ReadingCursor.TryDecode(after, out var ingestedAt, out afterId))
             {
                 throw new ReadingRequestException("after is not a cursor.");
             }
 
+            afterAt = ingestedAt;
+        }
+
+        var filtered = Filtered(db, location, type, from, to);
+        var total = await filtered.CountAsync(cancellationToken);
+        var page = filtered;
+        if (afterAt is DateTimeOffset cursorAt)
+        {
             page = page.Where(row =>
-                row.IngestedAt < ingestedAt
-                || (row.IngestedAt == ingestedAt && ReadingsDbContext.IdLessThan(row.Id, id)));
+                row.IngestedAt < cursorAt
+                || (row.IngestedAt == cursorAt && ReadingsDbContext.IdLessThan(row.Id, afterId)));
         }
 
         var rows = await page
@@ -190,6 +197,8 @@ internal static class ReadingCursor
             var text = Encoding.UTF8.GetString(Convert.FromBase64String(value));
             if (text.Length != 48
                 || !long.TryParse(text[..16], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var ticks)
+                || ticks < DateTimeOffset.MinValue.UtcTicks
+                || ticks > DateTimeOffset.MaxValue.UtcTicks
                 || !Guid.TryParseExact(text[16..], "N", out id))
             {
                 return false;
@@ -199,6 +208,10 @@ internal static class ReadingCursor
             return true;
         }
         catch (FormatException)
+        {
+            return false;
+        }
+        catch (ArgumentOutOfRangeException)
         {
             return false;
         }

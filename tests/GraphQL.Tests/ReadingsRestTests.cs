@@ -83,6 +83,16 @@ public sealed class ReadingsRestTests(PostgresFixture postgres) : IClassFixture<
             "/api/readings?from=2026-06-02T00:00:00Z&to=2026-06-01T00:00:00Z");
         Assert.Equal(HttpStatusCode.BadRequest, window.StatusCode);
         Assert.Contains(ReadingsQuery.FromAfterToMessage, await window.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        foreach (var ticks in new[] { -1L, DateTimeOffset.MaxValue.UtcTicks + 1 })
+        {
+            var cursor = Convert.ToBase64String(
+                System.Text.Encoding.UTF8.GetBytes($"{ticks:x16}{Guid.Empty:N}"));
+            var malformed = await postgres.RestClient.GetAsync(
+                "/api/readings?after=" + Uri.EscapeDataString(cursor));
+            Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+            Assert.Contains("after is not a cursor", await malformed.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
     }
 
     private async Task<JsonElement> GetAsync(string path)
@@ -128,6 +138,18 @@ public sealed class AggregationRestTests(AggregationFixture postgres) : IClassFi
             + "&to=" + Uri.EscapeDataString("2026-06-01T14:30:00+03:00"));
         Assert.Equal(500m, utc);
         Assert.Equal(utc, plus);
+    }
+
+    [Fact]
+    public async Task WindowLongerThanAYear_IsRejected()
+    {
+        foreach (var path in new[] { "/api/aggregations/by-location", "/api/aggregations/by-type" })
+        {
+            var response = await postgres.RestClient.GetAsync(
+                $"{path}?from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z");
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Contains("366", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        }
     }
 
     [Fact]

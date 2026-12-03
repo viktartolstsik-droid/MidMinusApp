@@ -8,6 +8,7 @@ public static class ReadingsEndpoints
     public static WebApplication MapReadingsApi(this WebApplication app)
     {
         var api = app.MapGroup("/api");
+        api.WithRequestTimeout(ReadingsRegistration.ExecutionTimeout);
         api.MapGet("/readings", Readings);
         api.MapGet("/readings/latest", Latest);
         api.MapGet("/aggregations/by-location", ByLocation);
@@ -91,6 +92,14 @@ public static class ReadingsEndpoints
 
         return Execute(async () =>
         {
+            var start = from.Value.ToUniversalTime();
+            var end = to.Value.ToUniversalTime();
+            if (end - start > ReadingsQuery.MaxDayWindow)
+            {
+                throw new GraphQLException(
+                    $"Window must not exceed {ReadingsQuery.MaxDayWindow.TotalDays:0} days.");
+            }
+
             await using var db = await factory.CreateDbContextAsync(cancellationToken);
             var rows = await query(db, from.Value, to.Value);
             return Results.Ok(rows);

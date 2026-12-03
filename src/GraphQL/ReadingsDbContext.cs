@@ -24,5 +24,12 @@ public sealed class ReadingsDbContext(DbContextOptions<ReadingsDbContext> option
         reading.HasIndex(row => row.IngestedAt)
             .IsDescending(true)
             .HasDatabaseName("idx_readings_ingested_at");
+
+        modelBuilder.HasDbFunction(typeof(ReadingsDbContext).GetMethod(nameof(TruncateIngestedAt))!)
+            .HasName("date_trunc")
+            .IsBuiltIn();
     }
+
+    public static DateTimeOffset TruncateIngestedAt(string field, DateTimeOffset value, string timeZone) =>
+        throw new InvalidOperationException("TruncateIngestedAt is translated to date_trunc.");
 }

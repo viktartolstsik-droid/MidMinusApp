@@ -26,5 +26,7 @@ public sealed class PostgresOptions
         Username = UserName,
         Password = Password,
         Timeout = Math.Max(1, (int)Math.Ceiling(ConnectTimeout.TotalSeconds)),
+        // date_trunc follows the session time zone. UTC keeps hour and day buckets on the IngestedAt clock.
+        Timezone = "UTC",
     }.ConnectionString;
 }

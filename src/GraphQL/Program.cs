@@ -23,6 +23,7 @@ app.MapHealthChecks("/ready", new HealthCheckOptions
 {
     Predicate = check => check.Tags.Contains(ReadingsRegistration.ReadyTag),
 });
+app.MapReadingsApi();
 app.MapGraphQL();
 
 app.Run();

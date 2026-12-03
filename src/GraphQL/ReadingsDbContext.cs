@@ -1,4 +1,7 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Query.SqlExpressions;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace GraphQL;
 
@@ -28,8 +31,18 @@ public sealed class ReadingsDbContext(DbContextOptions<ReadingsDbContext> option
         modelBuilder.HasDbFunction(typeof(ReadingsDbContext).GetMethod(nameof(TruncateIngestedAt))!)
             .HasName("date_trunc")
             .IsBuiltIn();
+        modelBuilder.HasDbFunction(typeof(ReadingsDbContext).GetMethod(nameof(IdLessThan))!)
+            .HasTranslation(args => new SqlBinaryExpression(
+                ExpressionType.LessThan,
+                args[0],
+                args[1],
+                typeof(bool),
+                new BoolTypeMapping("boolean")));
     }
 
     public static DateTimeOffset TruncateIngestedAt(string field, DateTimeOffset value, string timeZone) =>
         throw new InvalidOperationException("TruncateIngestedAt is translated to date_trunc.");
+
+    public static bool IdLessThan(Guid left, Guid right) =>
+        throw new InvalidOperationException("IdLessThan is translated to <.");
 }

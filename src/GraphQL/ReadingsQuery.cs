@@ -7,6 +7,8 @@ namespace GraphQL;
 
 public sealed class ReadingsQuery
 {
+    public const string FromAfterToMessage = "from must not be after to.";
+
     public static readonly TimeSpan MaxHourWindow = TimeSpan.FromDays(31);
 
     public static readonly TimeSpan MaxDayWindow = TimeSpan.FromDays(366);
@@ -131,7 +133,7 @@ public sealed class ReadingsQuery
         var end = to.ToUniversalTime();
         if (start > end)
         {
-            throw new GraphQLException("from must not be after to.");
+            throw new GraphQLException(FromAfterToMessage);
         }
 
         if (maxSpan is TimeSpan limit && end - start > limit)

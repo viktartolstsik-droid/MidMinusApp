@@ -1,5 +1,8 @@
+extern alias GraphQLApp;
+
 using System.Text.Json;
 using HotChocolate;
+using Microsoft.AspNetCore.Mvc.Testing;
 using HotChocolate.Execution;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -25,6 +28,11 @@ public sealed class AggregationFixture : IAsyncLifetime
         .Build();
 
     public ServiceProvider? Provider { get; private set; }
+
+    private WebApplicationFactory<GraphQLApp::Program>? gateway;
+
+    public HttpClient RestClient =>
+        (gateway ??= GatewayClient.Create(Container.GetConnectionString())).CreateClient();
 
     public async Task InitializeAsync()
     {
@@ -71,6 +79,11 @@ public sealed class AggregationFixture : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
+        if (gateway is not null)
+        {
+            await gateway.DisposeAsync();
+        }
+
         if (Provider is not null)
         {
             await Provider.DisposeAsync();

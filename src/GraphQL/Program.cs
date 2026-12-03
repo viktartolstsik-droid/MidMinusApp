@@ -15,14 +15,17 @@ builder.Services.AddOptions<PostgresOptions>()
 
 builder.Services.AddReadingsDatabase();
 builder.Services.AddReadingsSchema();
+builder.Services.AddRequestTimeouts();
 
 var app = builder.Build();
 
+app.UseRequestTimeouts();
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
 app.MapHealthChecks("/ready", new HealthCheckOptions
 {
     Predicate = check => check.Tags.Contains(ReadingsRegistration.ReadyTag),
 });
+app.MapReadingsApi();
 app.MapGraphQL();
 
 app.Run();

@@ -13,7 +13,11 @@ builder.Services.AddOptions<PostgresOptions>()
     .Validate(o => o.ConnectTimeout > TimeSpan.Zero, "Postgres:ConnectTimeout must be positive.")
     .ValidateOnStart();
 
+builder.Services.AddOptions<SeedOptions>()
+    .Bind(builder.Configuration.GetSection(SeedOptions.SectionName));
+
 builder.Services.AddReadingsDatabase();
+builder.Services.AddHostedService<ReadingsSeeder>();
 builder.Services.AddReadingsSchema();
 builder.Services.AddRequestTimeouts();
 

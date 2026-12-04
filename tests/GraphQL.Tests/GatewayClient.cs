@@ -7,7 +7,7 @@ namespace GraphQL.Tests;
 
 internal static class GatewayClient
 {
-    public static WebApplicationFactory<GraphQLApp::Program> Create(string connectionString)
+    public static WebApplicationFactory<GraphQLApp::Program> Create(string connectionString, bool seed = false)
     {
         var connection = new NpgsqlConnectionStringBuilder(connectionString);
         return new WebApplicationFactory<GraphQLApp::Program>().WithWebHostBuilder(builder =>
@@ -17,6 +17,10 @@ internal static class GatewayClient
             builder.UseSetting("Postgres:Database", connection.Database);
             builder.UseSetting("Postgres:UserName", connection.Username);
             builder.UseSetting("Postgres:Password", connection.Password);
+            if (seed)
+            {
+                builder.UseSetting("Seed:Enabled", "true");
+            }
         });
     }
 }

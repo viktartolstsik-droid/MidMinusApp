@@ -1,13 +1,18 @@
+using System.Net;
+using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Contracts;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Notification;
 using RabbitMQ.Client;
 using Testcontainers.RabbitMq;
 
@@ -75,7 +80,8 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
         var second = first with { MessageId = Guid.NewGuid() };
         await using var provider = await CreateDatabaseAsync();
         var logger = new CollectingLogger<ReadingConsumer>();
-        var consumer = CreateConsumer(queue, logger, provider);
+        var notifier = new RecordingNotifier();
+        var consumer = CreateConsumer(queue, logger, provider, notifier);
         await consumer.StartAsync(CancellationToken.None);
         try
         {
@@ -83,10 +89,15 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
             await PublishAsync(queue, Serialize(first));
             await PublishAsync(queue, Serialize(second));
             await WaitUntilAsync(() => logger.Contains($"Duplicate reading messageId {second.MessageId}"));
+            await WaitUntilAsync(() => notifier.Count >= 1);
+            await Task.Delay(200);
             await WaitUntilSettledAsync(queue);
 
+            Assert.Equal(1, notifier.Count);
             Assert.Equal(1, await CountAsync(provider, first.SourceId));
-            Assert.Equal(0m, (await LoadAsync(provider, first.SourceId, first.IngestedAt)).Value);
+            var row = await LoadAsync(provider, first.SourceId, first.IngestedAt);
+            Assert.Equal(0m, row.Value);
+            Assert.Equal(row.Id, notifier.Ids[0]);
             Assert.Null(await PeekDeadLetterAsync(queue));
         }
         finally
@@ -179,6 +190,94 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
     }
 
     [Fact]
+    public async Task NewRow_ReachesAConnectedClient()
+    {
+        var queue = $"test.{Guid.NewGuid():N}";
+        var message = Sample($"Kitchen:air_quality.co2:{Guid.NewGuid():N}", "air_quality.co2", IngestedAt, 640m);
+        await using var notification = new WebApplicationFactory<ReadingsHub>();
+        await using var provider = await CreateDatabaseAsync();
+        var received = new TaskCompletionSource<ReadingPersistedNotification>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var connection = await ConnectClientAsync(notification, reading => received.TrySetResult(reading));
+        using var http = new HttpClient(notification.Server.CreateHandler())
+        {
+            BaseAddress = notification.Server.BaseAddress,
+            Timeout = TimeSpan.FromSeconds(3),
+        };
+        var notifier = new ReadingNotifier(
+            http,
+            Options.Create(new NotificationOptions { BaseUrl = http.BaseAddress, RetryDelay = TimeSpan.FromMilliseconds(10) }),
+            NullLogger<ReadingNotifier>.Instance);
+
+        var logger = new CollectingLogger<ReadingConsumer>();
+        var consumer = CreateConsumer(queue, logger, provider, notifier);
+        await consumer.StartAsync(CancellationToken.None);
+        try
+        {
+            await WaitUntilAsync(() => consumer.IsConnected);
+            await PublishAsync(queue, Serialize(message));
+            var update = await received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await WaitUntilSettledAsync(queue);
+
+            var row = await LoadAsync(provider, message.SourceId, message.IngestedAt);
+            Assert.Equal(row.Id, update.ReadingId);
+            Assert.Equal(message.Location, update.Location);
+            Assert.Equal(message.Type, update.Type);
+            Assert.Equal(message.Value, update.Value);
+            Assert.Null(update.Unit);
+            Assert.Equal(message.IngestedAt, update.RecordedAt);
+            Assert.Null(await PeekDeadLetterAsync(queue));
+        }
+        finally
+        {
+            await consumer.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task StoppedNotification_StillStoresAndAcknowledges()
+    {
+        var queue = $"test.{Guid.NewGuid():N}";
+        var message = Sample($"Hall:energy:{Guid.NewGuid():N}", "energy", IngestedAt, 12m);
+        var handler = new ThrowingHandler();
+        using var http = new HttpClient(handler)
+        {
+            BaseAddress = new Uri("http://notification"),
+            Timeout = TimeSpan.FromSeconds(1),
+        };
+        var notifier = new ReadingNotifier(
+            http,
+            Options.Create(new NotificationOptions
+            {
+                BaseUrl = http.BaseAddress,
+                MaxAttempts = 2,
+                RetryDelay = TimeSpan.Zero,
+            }),
+            NullLogger<ReadingNotifier>.Instance);
+        await using var provider = await CreateDatabaseAsync();
+        var logger = new CollectingLogger<ReadingConsumer>();
+        var consumer = CreateConsumer(queue, logger, provider, notifier);
+        await consumer.StartAsync(CancellationToken.None);
+        try
+        {
+            await WaitUntilAsync(() => consumer.IsConnected);
+            await PublishAsync(queue, Serialize(message));
+            await WaitUntilAsync(() => handler.Calls >= 2);
+            await Task.Delay(100);
+            await WaitUntilSettledAsync(queue);
+
+            Assert.Equal(2, handler.Calls);
+            Assert.False(logger.Contains("returning the delivery to the queue"));
+            Assert.Equal(1, await CountAsync(provider, message.SourceId));
+            Assert.Equal(12m, (await LoadAsync(provider, message.SourceId, message.IngestedAt)).Value);
+            Assert.Null(await PeekDeadLetterAsync(queue));
+        }
+        finally
+        {
+            await consumer.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task UnreachableBroker_ReadyIsUnhealthy()
     {
         var logger = new CollectingLogger<ReadingConsumer>();
@@ -197,6 +296,7 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
                 ConnectTimeout = TimeSpan.FromSeconds(1),
             }),
             new ReadingStore(provider.GetRequiredService<IDbContextFactory<ReadingsDbContext>>(), NullLogger<ReadingStore>.Instance),
+            new RecordingNotifier(),
             logger);
         await consumer.StartAsync(CancellationToken.None);
         try
@@ -212,7 +312,11 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
         }
     }
 
-    private ReadingConsumer CreateConsumer(string queue, CollectingLogger<ReadingConsumer> logger, ServiceProvider provider) =>
+    private ReadingConsumer CreateConsumer(
+        string queue,
+        CollectingLogger<ReadingConsumer> logger,
+        ServiceProvider provider,
+        IReadingNotifier? notifier = null) =>
         new(
             Options.Create(new RabbitMqOptions
             {
@@ -224,6 +328,7 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
                 ConnectTimeout = TimeSpan.FromSeconds(5),
             }),
             new ReadingStore(provider.GetRequiredService<IDbContextFactory<ReadingsDbContext>>(), NullLogger<ReadingStore>.Instance),
+            notifier ?? new RecordingNotifier(),
             logger);
 
     private async Task<ServiceProvider> CreateDatabaseAsync()
@@ -340,6 +445,75 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
         }
 
         throw new TimeoutException("Condition was not met in time.");
+    }
+
+    private static async Task<HubConnection> ConnectClientAsync(
+        WebApplicationFactory<ReadingsHub> notification,
+        Action<ReadingPersistedNotification> onReading)
+    {
+        var connection = new HubConnectionBuilder()
+            .WithUrl(new Uri(notification.Server.BaseAddress, "/hubs/readings"), options =>
+            {
+                options.HttpMessageHandlerFactory = _ => notification.Server.CreateHandler();
+                options.WebSocketFactory = (context, cancellationToken) =>
+                {
+                    var webSocketUri = new UriBuilder(context.Uri) { Scheme = "ws" }.Uri;
+                    return new ValueTask<WebSocket>(
+                        notification.Server.CreateWebSocketClient().ConnectAsync(webSocketUri, cancellationToken));
+                };
+            })
+            .Build();
+        connection.On("ReadingUpdated", onReading);
+        await connection.StartAsync();
+        return connection;
+    }
+
+    private sealed class RecordingNotifier : IReadingNotifier
+    {
+        private readonly List<Guid> _ids = [];
+
+        public int Count
+        {
+            get
+            {
+                lock (_ids)
+                {
+                    return _ids.Count;
+                }
+            }
+        }
+
+        public IReadOnlyList<Guid> Ids
+        {
+            get
+            {
+                lock (_ids)
+                {
+                    return [.. _ids];
+                }
+            }
+        }
+
+        public Task NotifyAsync(Reading reading, CancellationToken cancellationToken)
+        {
+            lock (_ids)
+            {
+                _ids.Add(reading.Id);
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class ThrowingHandler : HttpMessageHandler
+    {
+        public int Calls;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref Calls);
+            throw new HttpRequestException("Notification is stopped.");
+        }
     }
 
     private sealed class CollectingLogger<T> : ILogger<T>

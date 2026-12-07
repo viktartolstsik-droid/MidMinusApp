@@ -23,8 +23,19 @@ builder.Services.AddOptions<PostgresOptions>()
     .Validate(o => o.ConnectTimeout > TimeSpan.Zero, "Postgres:ConnectTimeout must be positive.")
     .ValidateOnStart();
 
+builder.Services.AddOptions<NotificationOptions>()
+    .Bind(builder.Configuration.GetSection(NotificationOptions.SectionName))
+    .Validate(
+        o => o.BaseUrl is { IsAbsoluteUri: true }
+            && (o.BaseUrl.Scheme == Uri.UriSchemeHttp || o.BaseUrl.Scheme == Uri.UriSchemeHttps),
+        "Notification:BaseUrl must be an absolute http or https URL.")
+    .Validate(o => o.MaxAttempts is >= 1 and <= 3, "Notification:MaxAttempts must be from 1 to 3.")
+    .Validate(o => o.RetryDelay >= TimeSpan.Zero, "Notification:RetryDelay must not be negative.")
+    .ValidateOnStart();
+
 builder.Services.AddRabbitMqConsumer();
 builder.Services.AddReadingsDatabase();
+builder.Services.AddReadingNotifier();
 
 var app = builder.Build();
 

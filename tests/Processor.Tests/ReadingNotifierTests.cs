@@ -53,7 +53,7 @@ public sealed class ReadingNotifierTests
         Assert.Equal(2, handler.Calls);
     }
 
-    private static async Task NotifyAsync(ScriptedHandler handler, Reading reading, int maxAttempts)
+    private static async Task NotifyAsync(ScriptedHandler handler, ReadingNotice notice, int maxAttempts)
     {
         using var http = new HttpClient(handler, disposeHandler: false) { BaseAddress = new Uri("http://notification") };
         var notifier = new ReadingNotifier(
@@ -65,18 +65,16 @@ public sealed class ReadingNotifierTests
                 RetryDelay = TimeSpan.Zero,
             }),
             NullLogger<ReadingNotifier>.Instance);
-        await notifier.NotifyAsync(reading, CancellationToken.None);
+        await notifier.NotifyAsync(notice, CancellationToken.None);
     }
 
-    private static Reading Sample() => new()
-    {
-        Id = Guid.Parse("6f1c1d4a-1b2e-4c3d-9a5b-7e8f90123456"),
-        Location = "Kitchen",
-        Type = "air_quality.co2",
-        Value = 640.5m,
-        Unit = null,
-        IngestedAt = IngestedAt,
-    };
+    private static ReadingNotice Sample() => new(
+        Guid.Parse("6f1c1d4a-1b2e-4c3d-9a5b-7e8f90123456"),
+        "Kitchen",
+        "air_quality.co2",
+        640.5m,
+        null,
+        IngestedAt);
 
     private sealed class ScriptedHandler : HttpMessageHandler
     {

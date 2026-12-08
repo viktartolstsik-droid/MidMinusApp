@@ -9,15 +9,15 @@ public sealed class ReadingNotifier(HttpClient http, IOptions<NotificationOption
 {
     private readonly NotificationOptions _options = options.Value;
 
-    public async Task NotifyAsync(Reading reading, CancellationToken cancellationToken)
+    public async Task NotifyAsync(ReadingNotice notice, CancellationToken cancellationToken)
     {
         var body = new PersistedReading(
-            reading.Id,
-            reading.Location,
-            reading.Type,
-            reading.Value,
-            reading.Unit,
-            reading.IngestedAt);
+            notice.Id,
+            notice.Location,
+            notice.Type,
+            notice.Value,
+            notice.Unit,
+            notice.IngestedAt);
 
         Exception? lastError = null;
         for (var attempt = 1; attempt <= _options.MaxAttempts; attempt++)
@@ -34,7 +34,7 @@ public sealed class ReadingNotifier(HttpClient http, IOptions<NotificationOption
                 {
                     logger.LogWarning(
                         "Notification rejected reading {ReadingId} with status {StatusCode}",
-                        reading.Id,
+                        notice.Id,
                         (int)response.StatusCode);
                     return;
                 }
@@ -43,7 +43,7 @@ public sealed class ReadingNotifier(HttpClient http, IOptions<NotificationOption
                 logger.LogWarning(
                     "Notification returned {StatusCode} for reading {ReadingId} on attempt {Attempt}",
                     (int)response.StatusCode,
-                    reading.Id,
+                    notice.Id,
                     attempt);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -56,7 +56,7 @@ public sealed class ReadingNotifier(HttpClient http, IOptions<NotificationOption
                 logger.LogWarning(
                     ex,
                     "Notification call failed for reading {ReadingId} on attempt {Attempt}",
-                    reading.Id,
+                    notice.Id,
                     attempt);
             }
 
@@ -69,7 +69,7 @@ public sealed class ReadingNotifier(HttpClient http, IOptions<NotificationOption
         logger.LogWarning(
             lastError,
             "Gave up notifying reading {ReadingId} after {Attempts} attempts",
-            reading.Id,
+            notice.Id,
             _options.MaxAttempts);
     }
 

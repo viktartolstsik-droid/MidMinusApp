@@ -14,6 +14,9 @@ public static class ReadingNotifierRegistration
             http.BaseAddress = notification.BaseUrl;
             http.Timeout = AttemptTimeout;
         });
+        services.AddSingleton<ReadingNoticeQueue>();
+        services.AddSingleton<IReadingNoticeQueue>(provider => provider.GetRequiredService<ReadingNoticeQueue>());
+        services.AddHostedService<ReadingNoticeSender>();
         return services;
     }
 }

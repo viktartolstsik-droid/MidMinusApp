@@ -8,7 +8,7 @@ namespace Processor;
 public sealed class ReadingConsumer(
     IOptions<RabbitMqOptions> options,
     ReadingStore store,
-    IReadingNotifier notifier,
+    IReadingNoticeQueue notices,
     ILogger<ReadingConsumer> logger) : BackgroundService
 {
     private const ushort PrefetchCount = 1;
@@ -176,9 +176,8 @@ public sealed class ReadingConsumer(
                         message.MessageId,
                         message.SourceId);
                     await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stoppingToken);
-                    // The row is already committed and the delivery is already confirmed.
-                    // A missed notice must not come back through the queue.
-                    await notifier.NotifyAsync(save.Reading!, stoppingToken);
+                    // The notice leaves this handler immediately, so the next reading is not held behind HTTP.
+                    notices.TryEnqueue(save.Reading!);
                     break;
                 case ReadingSaveResult.Duplicate:
                     // The same poll was delivered again. The unique pair is already stored, so the redelivery is done.

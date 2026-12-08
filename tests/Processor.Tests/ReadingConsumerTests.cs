@@ -81,7 +81,10 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
         await using var provider = await CreateDatabaseAsync();
         var logger = new CollectingLogger<ReadingConsumer>();
         var notifier = new RecordingNotifier();
-        var consumer = CreateConsumer(queue, logger, provider, notifier);
+        var notices = CreateNoticeQueue(8);
+        var sender = new ReadingNoticeSender(notices, notifier, NullLogger<ReadingNoticeSender>.Instance);
+        await sender.StartAsync(CancellationToken.None);
+        var consumer = CreateConsumer(queue, logger, provider, notices);
         await consumer.StartAsync(CancellationToken.None);
         try
         {
@@ -103,6 +106,7 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
         finally
         {
             await consumer.StopAsync(CancellationToken.None);
+            await sender.StopAsync(CancellationToken.None);
         }
     }
 
@@ -209,7 +213,10 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
             NullLogger<ReadingNotifier>.Instance);
 
         var logger = new CollectingLogger<ReadingConsumer>();
-        var consumer = CreateConsumer(queue, logger, provider, notifier);
+        var notices = CreateNoticeQueue(8);
+        var sender = new ReadingNoticeSender(notices, notifier, NullLogger<ReadingNoticeSender>.Instance);
+        await sender.StartAsync(CancellationToken.None);
+        var consumer = CreateConsumer(queue, logger, provider, notices);
         await consumer.StartAsync(CancellationToken.None);
         try
         {
@@ -230,6 +237,7 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
         finally
         {
             await consumer.StopAsync(CancellationToken.None);
+            await sender.StopAsync(CancellationToken.None);
         }
     }
 
@@ -255,7 +263,10 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
             NullLogger<ReadingNotifier>.Instance);
         await using var provider = await CreateDatabaseAsync();
         var logger = new CollectingLogger<ReadingConsumer>();
-        var consumer = CreateConsumer(queue, logger, provider, notifier);
+        var notices = CreateNoticeQueue(8);
+        var sender = new ReadingNoticeSender(notices, notifier, NullLogger<ReadingNoticeSender>.Instance);
+        await sender.StartAsync(CancellationToken.None);
+        var consumer = CreateConsumer(queue, logger, provider, notices);
         await consumer.StartAsync(CancellationToken.None);
         try
         {
@@ -274,6 +285,42 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
         finally
         {
             await consumer.StopAsync(CancellationToken.None);
+            await sender.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task SlowNotification_DoesNotHoldTheNextReading()
+    {
+        var queue = $"test.{Guid.NewGuid():N}";
+        var sourceId = $"Kitchen:energy:{Guid.NewGuid():N}";
+        var first = Sample(sourceId, "energy", IngestedAt, 1m);
+        var second = Sample(sourceId, "energy", IngestedAt.AddMinutes(1), 2m);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var notifier = new HoldingNotifier(gate.Task);
+        var notices = CreateNoticeQueue(8);
+        var sender = new ReadingNoticeSender(notices, notifier, NullLogger<ReadingNoticeSender>.Instance);
+        await sender.StartAsync(CancellationToken.None);
+        await using var provider = await CreateDatabaseAsync();
+        var logger = new CollectingLogger<ReadingConsumer>();
+        var consumer = CreateConsumer(queue, logger, provider, notices);
+        await consumer.StartAsync(CancellationToken.None);
+        try
+        {
+            await WaitUntilAsync(() => consumer.IsConnected);
+            await PublishAsync(queue, Serialize(first));
+            await PublishAsync(queue, Serialize(second));
+            await WaitUntilAsync(() => logger.Contains($"Stored reading messageId {second.MessageId}"));
+            await WaitUntilSettledAsync(queue);
+
+            Assert.Equal(2, await CountAsync(provider, sourceId));
+            Assert.Null(await PeekDeadLetterAsync(queue));
+        }
+        finally
+        {
+            gate.TrySetResult();
+            await consumer.StopAsync(CancellationToken.None);
+            await sender.StopAsync(CancellationToken.None);
         }
     }
 
@@ -296,7 +343,7 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
                 ConnectTimeout = TimeSpan.FromSeconds(1),
             }),
             new ReadingStore(provider.GetRequiredService<IDbContextFactory<ReadingsDbContext>>(), NullLogger<ReadingStore>.Instance),
-            new RecordingNotifier(),
+            new DiscardingNoticeQueue(),
             logger);
         await consumer.StartAsync(CancellationToken.None);
         try
@@ -316,7 +363,7 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
         string queue,
         CollectingLogger<ReadingConsumer> logger,
         ServiceProvider provider,
-        IReadingNotifier? notifier = null) =>
+        IReadingNoticeQueue? notices = null) =>
         new(
             Options.Create(new RabbitMqOptions
             {
@@ -328,8 +375,13 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
                 ConnectTimeout = TimeSpan.FromSeconds(5),
             }),
             new ReadingStore(provider.GetRequiredService<IDbContextFactory<ReadingsDbContext>>(), NullLogger<ReadingStore>.Instance),
-            notifier ?? new RecordingNotifier(),
+            notices ?? new DiscardingNoticeQueue(),
             logger);
+
+    private static ReadingNoticeQueue CreateNoticeQueue(int capacity) =>
+        new(
+            Options.Create(new NotificationOptions { QueueCapacity = capacity }),
+            NullLogger<ReadingNoticeQueue>.Instance);
 
     private async Task<ServiceProvider> CreateDatabaseAsync()
     {
@@ -494,15 +546,26 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
             }
         }
 
-        public Task NotifyAsync(Reading reading, CancellationToken cancellationToken)
+        public Task NotifyAsync(ReadingNotice notice, CancellationToken cancellationToken)
         {
             lock (_ids)
             {
-                _ids.Add(reading.Id);
+                _ids.Add(notice.Id);
             }
 
             return Task.CompletedTask;
         }
+    }
+
+    private sealed class HoldingNotifier(Task gate) : IReadingNotifier
+    {
+        public Task NotifyAsync(ReadingNotice notice, CancellationToken cancellationToken) =>
+            gate.WaitAsync(cancellationToken);
+    }
+
+    private sealed class DiscardingNoticeQueue : IReadingNoticeQueue
+    {
+        public bool TryEnqueue(Reading reading) => true;
     }
 
     private sealed class ThrowingHandler : HttpMessageHandler

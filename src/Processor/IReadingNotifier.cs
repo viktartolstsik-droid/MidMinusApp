@@ -2,5 +2,5 @@ namespace Processor;
 
 public interface IReadingNotifier
 {
-    Task NotifyAsync(Reading reading, CancellationToken cancellationToken);
+    Task NotifyAsync(ReadingNotice notice, CancellationToken cancellationToken);
 }

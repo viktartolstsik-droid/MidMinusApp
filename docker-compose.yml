@@ -106,6 +106,7 @@ services:
       RabbitMQ__Host: rabbitmq
       RabbitMQ__UserName: ${RABBITMQ_USER:?set RABBITMQ_USER in .env}
       RabbitMQ__Password: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
+      Notification__BaseUrl: http://notification:8080
     depends_on:
       postgres:
         condition: service_healthy

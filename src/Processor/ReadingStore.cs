@@ -12,14 +12,16 @@ public enum ReadingSaveResult
     Rejected,
 }
 
+public readonly record struct ReadingSave(ReadingSaveResult Result, Reading? Reading);
+
 public sealed class ReadingStore(IDbContextFactory<ReadingsDbContext> contexts, ILogger<ReadingStore> logger)
 {
-    public async Task<ReadingSaveResult> SaveAsync(RawReadingMessage message, CancellationToken cancellationToken)
+    public async Task<ReadingSave> SaveAsync(RawReadingMessage message, CancellationToken cancellationToken)
     {
         try
         {
             await using var db = await contexts.CreateDbContextAsync(cancellationToken);
-            db.Readings.Add(new Reading
+            var reading = new Reading
             {
                 SourceId = message.SourceId,
                 Location = message.Location,
@@ -27,9 +29,10 @@ public sealed class ReadingStore(IDbContextFactory<ReadingsDbContext> contexts, 
                 Value = message.Value,
                 Unit = message.Unit,
                 IngestedAt = message.IngestedAt.ToUniversalTime(),
-            });
+            };
+            db.Readings.Add(reading);
             await db.SaveChangesAsync(cancellationToken);
-            return ReadingSaveResult.Stored;
+            return new ReadingSave(ReadingSaveResult.Stored, reading);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -37,11 +40,11 @@ public sealed class ReadingStore(IDbContextFactory<ReadingsDbContext> contexts, 
         }
         catch (Exception ex) when (IsDuplicate(ex))
         {
-            return ReadingSaveResult.Duplicate;
+            return new ReadingSave(ReadingSaveResult.Duplicate, null);
         }
         catch (Exception ex) when (IsUnavailable(ex))
         {
-            return ReadingSaveResult.Unavailable;
+            return new ReadingSave(ReadingSaveResult.Unavailable, null);
         }
         catch (DbUpdateException ex)
         {
@@ -51,7 +54,7 @@ public sealed class ReadingStore(IDbContextFactory<ReadingsDbContext> contexts, 
                 "Rejected reading messageId {MessageId} sourceId {SourceId}",
                 message.MessageId,
                 message.SourceId);
-            return ReadingSaveResult.Rejected;
+            return new ReadingSave(ReadingSaveResult.Rejected, null);
         }
     }
 

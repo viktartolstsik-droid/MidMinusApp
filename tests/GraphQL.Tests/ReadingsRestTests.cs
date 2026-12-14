@@ -95,6 +95,25 @@ public sealed class ReadingsRestTests(PostgresFixture postgres) : IClassFixture<
         }
     }
 
+    [Fact]
+    public async Task GraphQL_AllowsOnlyTheFrontendOrigin()
+    {
+        var allowed = await PreflightAsync("http://localhost:3000");
+        Assert.Equal(HttpStatusCode.NoContent, allowed.StatusCode);
+        Assert.Equal("http://localhost:3000", allowed.Headers.GetValues("Access-Control-Allow-Origin").Single());
+
+        var denied = await PreflightAsync("http://localhost:9999");
+        Assert.False(denied.Headers.Contains("Access-Control-Allow-Origin"));
+    }
+
+    private Task<HttpResponseMessage> PreflightAsync(string origin)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Options, "/graphql");
+        request.Headers.TryAddWithoutValidation("Origin", origin);
+        request.Headers.TryAddWithoutValidation("Access-Control-Request-Method", "POST");
+        return postgres.RestClient.SendAsync(request);
+    }
+
     private async Task<JsonElement> GetAsync(string path)
     {
         var response = await postgres.RestClient.GetAsync(path);

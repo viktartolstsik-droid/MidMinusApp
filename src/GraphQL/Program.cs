@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
 using GraphQL;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -16,12 +17,27 @@ builder.Services.AddOptions<PostgresOptions>()
 builder.Services.AddOptions<SeedOptions>()
     .Bind(builder.Configuration.GetSection(SeedOptions.SectionName));
 
+builder.Services.AddOptions<FrontendCorsOptions>()
+    .Bind(builder.Configuration.GetSection(FrontendCorsOptions.SectionName))
+    .Validate(
+        options => options.Origins.Length > 0 && options.Origins.All(IsHttpOrigin),
+        "Cors:Origins must list at least one absolute http or https origin.")
+    .ValidateOnStart();
+
+builder.Services.AddCors();
 builder.Services.AddReadingsDatabase();
 builder.Services.AddHostedService<ReadingsSeeder>();
 builder.Services.AddReadingsSchema();
 builder.Services.AddRequestTimeouts();
 
 var app = builder.Build();
+
+var origins = app.Services.GetRequiredService<IOptions<FrontendCorsOptions>>().Value.Origins;
+app.UseCors(policy => policy
+    .WithOrigins(origins)
+    .AllowAnyHeader()
+    .AllowAnyMethod()
+    .AllowCredentials());
 
 app.UseRequestTimeouts();
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
@@ -33,3 +49,10 @@ app.MapReadingsApi();
 app.MapGraphQL();
 
 app.Run();
+
+static bool IsHttpOrigin(string origin)
+{
+    return Uri.TryCreate(origin, UriKind.Absolute, out var uri)
+        && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+        && uri.AbsolutePath == "/";
+}

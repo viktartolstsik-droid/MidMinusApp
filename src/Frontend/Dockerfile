@@ -8,6 +8,7 @@ RUN npm run build
 
 FROM nginx:1.27-alpine
 COPY src/Frontend/nginx.conf /etc/nginx/conf.d/default.conf
+COPY src/Frontend/security-headers.conf /etc/nginx/security-headers.conf
 COPY --from=build /src/dist /usr/share/nginx/html
 COPY src/Frontend/docker-entrypoint.d/40-write-config.sh /docker-entrypoint.d/40-write-config.sh
 RUN sed -i 's/\r$//' /docker-entrypoint.d/40-write-config.sh \

@@ -20,8 +20,8 @@ builder.Services.AddOptions<SeedOptions>()
 builder.Services.AddOptions<FrontendCorsOptions>()
     .Bind(builder.Configuration.GetSection(FrontendCorsOptions.SectionName))
     .Validate(
-        options => options.Origins.Length > 0 && options.Origins.All(IsHttpOrigin),
-        "Cors:Origins must list at least one absolute http or https origin.")
+        options => options.Origins.Length > 0 && options.Origins.All(FrontendCorsOptions.IsExactHttpOrigin),
+        "Cors:Origins must list at least one origin written as scheme://host[:port], with no path or query.")
     .ValidateOnStart();
 
 builder.Services.AddCors();
@@ -35,9 +35,8 @@ var app = builder.Build();
 var origins = app.Services.GetRequiredService<IOptions<FrontendCorsOptions>>().Value.Origins;
 app.UseCors(policy => policy
     .WithOrigins(origins)
-    .AllowAnyHeader()
-    .AllowAnyMethod()
-    .AllowCredentials());
+    .WithMethods(HttpMethods.Get, HttpMethods.Post)
+    .WithHeaders("Content-Type"));
 
 app.UseRequestTimeouts();
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
@@ -49,10 +48,3 @@ app.MapReadingsApi();
 app.MapGraphQL();
 
 app.Run();
-
-static bool IsHttpOrigin(string origin)
-{
-    return Uri.TryCreate(origin, UriKind.Absolute, out var uri)
-        && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
-        && uri.AbsolutePath == "/";
-}

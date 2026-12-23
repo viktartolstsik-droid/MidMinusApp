@@ -28,14 +28,16 @@ export type ReadingInterval = {
 }
 
 export function useReadingRange(): ReadingInterval {
-  const newest = useQuery<NewestReadingData>(NewestReadingQuery)
+  const newest = useQuery<NewestReadingData>(NewestReadingQuery, {
+    notifyOnNetworkStatusChange: false,
+  })
   const [override, setRange] = useState<UtcRange | null>(null)
   const ingestedAt = newest.data?.readings.nodes[0]?.ingestedAt
 
   return {
     range: override ?? (ingestedAt ? utcDayRange(ingestedAt) : null),
-    waiting: newest.loading,
-    error: newest.error,
+    waiting: newest.loading && newest.data === undefined,
+    error: newest.data === undefined ? newest.error : undefined,
     newestEmpty: newest.data !== undefined && newest.data.readings.nodes.length === 0,
     setRange,
   }

@@ -47,6 +47,21 @@ h1::after {
   background: var(--gold);
 }
 
+.live-status {
+  margin: 10px 0 0;
+  color: var(--accent);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.live-status.is-wait {
+  color: var(--muted);
+}
+
+.live-status.is-down {
+  color: var(--danger);
+}
+
 .lead {
   max-width: 36rem;
   margin: 18px 0 0;

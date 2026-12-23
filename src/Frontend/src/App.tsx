@@ -1,22 +1,48 @@
-import { useState } from 'react'
+import { useApolloClient } from '@apollo/client/react'
+import { useEffect, useMemo, useState } from 'react'
 import LatestReadings from './LatestReadings.tsx'
+import { debounce, liveStatusText } from './liveChannel.ts'
 import { metricLabel, metricUnit } from './labels.ts'
 import { readingPlaces, readingTypes, type ReadingFilters } from './readingFilters.ts'
 import { LocationSummary, TypeSummary } from './SummaryTables.tsx'
 import TimeChart from './TimeChart.tsx'
+import { useLiveChannel } from './useLiveChannel.ts'
 import { useReadingRange } from './useReadingRange.ts'
 
 export default function App() {
+  const client = useApolloClient()
   const interval = useReadingRange()
   const [location, setLocation] = useState('')
   const [type, setType] = useState('')
   const filters: ReadingFilters = { location, type }
+  const refresh = useMemo(
+    () =>
+      debounce(() => {
+        void client.refetchQueries({ include: 'active' })
+      }, 300),
+    [client],
+  )
+  const live = useLiveChannel(refresh)
+
+  useEffect(() => () => refresh.cancel(), [refresh])
 
   return (
     <main>
       <div className="page-top">
         <header className="page-head">
           <h1>Readings</h1>
+          <p
+            className={
+              live === 'live'
+                ? 'live-status'
+                : live === 'connecting'
+                  ? 'live-status is-wait'
+                  : 'live-status is-down'
+            }
+            role="status"
+          >
+            {liveStatusText(live)}
+          </p>
         </header>
         <div className="filters">
           <label>

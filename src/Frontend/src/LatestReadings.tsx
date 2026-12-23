@@ -66,20 +66,25 @@ function metricValue(row: ReadingRow): string {
 export default function LatestReadings({ filters }: { filters: ReadingFilters }) {
   const { loading, error, data } = useQuery<LatestReadingsData>(LatestReadingsQuery, {
     variables: { where: readingWhere(filters) },
+    notifyOnNetworkStatusChange: false,
   })
   const rooms = data ? roomCards(pickLatest(data.readings.nodes)) : []
+  const waiting = loading && data === undefined
+  const failed = Boolean(error) && data === undefined
 
   return (
-    <section className="panel-latest" aria-labelledby="latest" aria-busy={loading}>
+    <section className="panel-latest" aria-labelledby="latest" aria-busy={waiting}>
       <h2 id="latest">Latest</h2>
-      {loading ? <p className="status">Loading</p> : null}
-      {!loading && error ? (
+      {waiting ? <p className="status">Loading</p> : null}
+      {failed ? (
         <p className="status error" role="alert">
-          Could not load readings. {error.message}
+          Could not load readings. {error?.message}
         </p>
       ) : null}
-      {!loading && !error && rooms.length === 0 ? <p className="status">No readings</p> : null}
-      {!loading && !error && rooms.length > 0 ? (
+      {!waiting && !failed && data !== undefined && rooms.length === 0 ? (
+        <p className="status">No readings</p>
+      ) : null}
+      {!waiting && !failed && rooms.length > 0 ? (
         <div className="room-grid">
           {rooms.map((room) => (
             <article className="room-card" key={room.location}>

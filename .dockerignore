@@ -5,3 +5,5 @@
 .git/
 .env
 docs/
+**/node_modules/
+**/dist/

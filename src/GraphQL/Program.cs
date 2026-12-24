@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
 using GraphQL;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -16,12 +17,26 @@ builder.Services.AddOptions<PostgresOptions>()
 builder.Services.AddOptions<SeedOptions>()
     .Bind(builder.Configuration.GetSection(SeedOptions.SectionName));
 
+builder.Services.AddOptions<FrontendCorsOptions>()
+    .Bind(builder.Configuration.GetSection(FrontendCorsOptions.SectionName))
+    .Validate(
+        options => options.Origins.Length > 0 && options.Origins.All(FrontendCorsOptions.IsExactHttpOrigin),
+        "Cors:Origins must list at least one origin written as scheme://host[:port], with no path or query.")
+    .ValidateOnStart();
+
+builder.Services.AddCors();
 builder.Services.AddReadingsDatabase();
 builder.Services.AddHostedService<ReadingsSeeder>();
 builder.Services.AddReadingsSchema();
 builder.Services.AddRequestTimeouts();
 
 var app = builder.Build();
+
+var origins = app.Services.GetRequiredService<IOptions<FrontendCorsOptions>>().Value.Origins;
+app.UseCors(policy => policy
+    .WithOrigins(origins)
+    .WithMethods(HttpMethods.Get, HttpMethods.Post)
+    .WithHeaders("Content-Type"));
 
 app.UseRequestTimeouts();
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });

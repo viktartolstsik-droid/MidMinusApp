@@ -76,8 +76,8 @@ function SummaryFrame({
   loading: boolean
   error?: { message: string }
 }) {
-  const showLoading = interval.waiting || (interval.range !== null && loading)
-  const showError = interval.error ?? (!showLoading ? error : undefined)
+  const showLoading = interval.waiting || (interval.range !== null && loading && rows.length === 0)
+  const showError = interval.error ?? (!showLoading && rows.length === 0 ? error : undefined)
   const empty = !showLoading && !showError && (interval.newestEmpty || rows.length === 0)
 
   return (
@@ -144,6 +144,7 @@ function useSummaryQuery<TData>(
             to: interval.range.to,
             ...extra,
           },
+          notifyOnNetworkStatusChange: false,
         }
       : skipToken,
   )

@@ -12,6 +12,15 @@ export function graphqlEndpoint(config: AppConfig | undefined): string {
   return value
 }
 
+export function signalrEndpoint(config: AppConfig | undefined): string {
+  const value = config?.signalrUrl?.trim()
+  if (!value) {
+    return '/hubs/readings'
+  }
+
+  return value
+}
+
 declare global {
   interface Window {
     __APP_CONFIG__?: AppConfig

@@ -300,12 +300,14 @@ export default function TimeChart({
             location: optionalFilter(filters.location),
             type: optionalFilter(filters.type),
           },
+          notifyOnNetworkStatusChange: false,
         }
       : skipToken,
   )
 
-  const loading = interval.waiting || (range !== null && chart.loading)
-  const error = interval.error ?? chart.error
+  const loading =
+    interval.waiting || (range !== null && chart.loading && chart.data === undefined)
+  const error = interval.error ?? (chart.data === undefined ? chart.error : undefined)
   const charts = chart.data ? chartsByType(chart.data.aggregationsByTime, readingTypes) : []
   const empty = !loading && !error && (interval.newestEmpty || charts.length === 0)
 

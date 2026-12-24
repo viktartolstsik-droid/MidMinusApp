@@ -7,6 +7,10 @@ export default defineConfig({
   server: {
     proxy: {
       '/graphql': 'http://localhost:5001',
+      '/hubs': {
+        target: 'http://localhost:5002',
+        ws: true,
+      },
     },
   },
 })

@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.Extensions.Logging;
 using Notification;
 
 namespace Notification.Tests;
@@ -52,6 +54,30 @@ public sealed class ReadingBroadcastTests : IAsyncLifetime
         Assert.Equal(0m, message.Value);
         Assert.Equal("", message.Unit);
         Assert.Equal(recordedAt, message.RecordedAt);
+    }
+
+    [Fact]
+    public async Task Post_LogsTheBroadcastReadingId()
+    {
+        var readingId = Guid.Parse("6f1c1d4a-1b2e-4c3d-9a5b-7e8f90123456");
+        var logs = new CollectingLoggerProvider();
+        await using var loggedFactory = factory.WithWebHostBuilder(builder =>
+        {
+            builder.ConfigureLogging(logging => logging.AddProvider(logs));
+        });
+
+        var response = await loggedFactory.CreateClient().PostAsJsonAsync("/internal/readings", new
+        {
+            readingId,
+            location = "kitchen",
+            type = "motion",
+            value = 0,
+            unit = "",
+            recordedAt = DateTimeOffset.Parse("2026-12-04T07:15:00Z"),
+        });
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Contains(logs.Snapshot(), line => line.Contains($"Broadcast readingId {readingId}", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -117,5 +143,46 @@ public sealed class ReadingBroadcastTests : IAsyncLifetime
         var request = new HttpRequestMessage(HttpMethod.Post, "/hubs/readings/negotiate?negotiateVersion=1");
         request.Headers.TryAddWithoutValidation("Origin", origin);
         return await client.SendAsync(request);
+    }
+
+    private sealed class CollectingLoggerProvider : ILoggerProvider
+    {
+        private readonly object _gate = new();
+
+        private readonly List<string> _messages = [];
+
+        public ILogger CreateLogger(string categoryName) => new CollectingLogger(this);
+
+        public string[] Snapshot()
+        {
+            lock (_gate)
+            {
+                return [.. _messages];
+            }
+        }
+
+        public void Dispose()
+        {
+        }
+
+        private void Add(string message)
+        {
+            lock (_gate)
+            {
+                _messages.Add(message);
+            }
+        }
+
+        private sealed class CollectingLogger(CollectingLoggerProvider provider) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                provider.Add(formatter(state, exception));
+            }
+        }
     }
 }

@@ -23,6 +23,8 @@ public sealed class WeakAppClientTests
         Assert.Equal(PollOutcome.Success, result.Outcome);
         Assert.Equal(3, result.Meters.Count);
         Assert.Equal("air_quality", result.Meters[1].GetProperty("type").GetString());
+        Assert.Equal(0, result.RetryCount);
+        Assert.Equal("Closed", result.CircuitState);
     }
 
     [Fact]
@@ -124,6 +126,8 @@ public sealed class WeakAppClientTests
         Assert.Equal(PollOutcome.Success, result.Outcome);
         Assert.Equal(3, result.Meters.Count);
         Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal(1, result.RetryCount);
+        Assert.Equal("Closed", result.CircuitState);
     }
 
     [Theory]
@@ -139,6 +143,7 @@ public sealed class WeakAppClientTests
         Assert.Equal(PollOutcome.ServerError, result.Outcome);
         Assert.Equal((int)status, result.StatusCode);
         Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal(2, result.RetryCount);
     }
 
     [Fact]
@@ -174,6 +179,7 @@ public sealed class WeakAppClientTests
         var result = await PollAsync(provider);
 
         Assert.Equal(PollOutcome.CircuitOpen, result.Outcome);
+        Assert.Equal("Open", result.CircuitState);
         Assert.Equal(5, handler.Requests.Count);
     }
 

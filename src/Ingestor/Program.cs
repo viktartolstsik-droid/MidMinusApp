@@ -1,7 +1,16 @@
 using Ingestor;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Serilog;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSerilog(
+    (services, configuration) => configuration
+        .ReadFrom.Configuration(builder.Configuration)
+        .ReadFrom.Services(services)
+        .Enrich.FromLogContext()
+        .WriteTo.Console(
+            outputTemplate: "{Timestamp:yyyy-MM-ddTHH:mm:ss.fff} [{Level:u3}] {Message:lj}{NewLine}{Exception}"),
+    writeToProviders: true);
 
 builder.Services.AddOptions<WeakAppOptions>()
     .Bind(builder.Configuration.GetSection(WeakAppOptions.SectionName))

@@ -27,13 +27,14 @@ public sealed class ReadingNotifier(HttpClient http, IOptions<NotificationOption
                 using var response = await http.PostAsJsonAsync("/internal/readings", body, JsonSerializerOptions.Web, cancellationToken);
                 if (response.IsSuccessStatusCode)
                 {
+                    logger.LogInformation("Notified readingId {ReadingId}", notice.Id);
                     return;
                 }
 
                 if ((int)response.StatusCode < 500)
                 {
                     logger.LogWarning(
-                        "Notification rejected reading {ReadingId} with status {StatusCode}",
+                        "Notification rejected readingId {ReadingId} with status {StatusCode}",
                         notice.Id,
                         (int)response.StatusCode);
                     return;
@@ -41,7 +42,7 @@ public sealed class ReadingNotifier(HttpClient http, IOptions<NotificationOption
 
                 lastError = null;
                 logger.LogWarning(
-                    "Notification returned {StatusCode} for reading {ReadingId} on attempt {Attempt}",
+                    "Notification returned {StatusCode} for readingId {ReadingId} on attempt {Attempt}",
                     (int)response.StatusCode,
                     notice.Id,
                     attempt);
@@ -55,7 +56,7 @@ public sealed class ReadingNotifier(HttpClient http, IOptions<NotificationOption
                 lastError = ex;
                 logger.LogWarning(
                     ex,
-                    "Notification call failed for reading {ReadingId} on attempt {Attempt}",
+                    "Notification call failed for readingId {ReadingId} on attempt {Attempt}",
                     notice.Id,
                     attempt);
             }
@@ -68,7 +69,7 @@ public sealed class ReadingNotifier(HttpClient http, IOptions<NotificationOption
 
         logger.LogWarning(
             lastError,
-            "Gave up notifying reading {ReadingId} after {Attempts} attempts",
+            "Gave up notifying readingId {ReadingId} after {Attempts} attempts",
             notice.Id,
             _options.MaxAttempts);
     }

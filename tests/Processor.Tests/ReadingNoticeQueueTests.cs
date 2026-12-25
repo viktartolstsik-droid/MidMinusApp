@@ -16,7 +16,7 @@ public sealed class ReadingNoticeQueueTests
 
         Assert.True(queue.TryEnqueue(first));
         Assert.False(queue.TryEnqueue(second));
-        Assert.True(logger.Contains($"Dropped notice for reading {second.Id}"));
+        Assert.True(logger.Contains($"Dropped notice for readingId {second.Id}"));
     }
 
     [Fact]

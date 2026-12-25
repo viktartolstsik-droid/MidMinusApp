@@ -42,8 +42,8 @@ public sealed class PollingWorker(
             if (!result.IsSuccess)
             {
                 logger.LogWarning(
-                    "Poll cycle {Cycle} failed: {Outcome}, HTTP status {StatusCode}",
-                    cycle, result.Outcome, result.StatusCode);
+                    "Poll cycle {Cycle} failed: {Outcome}, HTTP status {StatusCode}, retries {RetryCount}, circuit {CircuitState}",
+                    cycle, result.Outcome, result.StatusCode, result.RetryCount, result.CircuitState);
                 return;
             }
 
@@ -58,15 +58,31 @@ public sealed class PollingWorker(
                 catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
                 {
                     logger.LogError(
-                        ex, "Poll cycle {Cycle}: publishing {MessageCount} messages failed, next cycle retries",
-                        cycle, mapped.Messages.Count);
+                        ex,
+                        "Poll cycle {Cycle}: publishing {MessageCount} messages failed, HTTP status {StatusCode}, retries {RetryCount}, circuit {CircuitState}, next cycle retries",
+                        cycle, mapped.Messages.Count, result.StatusCode, result.RetryCount, result.CircuitState);
                     return;
+                }
+
+                foreach (var message in mapped.Messages)
+                {
+                    using (logger.BeginScope(new Dictionary<string, object>
+                    {
+                        ["MessageId"] = message.MessageId,
+                        ["SourceId"] = message.SourceId,
+                    }))
+                    {
+                        logger.LogInformation(
+                            "Published reading messageId {MessageId} sourceId {SourceId}",
+                            message.MessageId,
+                            message.SourceId);
+                    }
                 }
             }
 
             logger.LogInformation(
-                "Poll cycle {Cycle}: received {MeterCount} meters, skipped {SkippedCount}, published {PublishedCount} messages",
-                cycle, result.Meters.Count, mapped.SkippedMeters, mapped.Messages.Count);
+                "Poll cycle {Cycle}: HTTP status {StatusCode}, retries {RetryCount}, circuit {CircuitState}, received {MeterCount} meters, skipped {SkippedCount}, published {PublishedCount} messages",
+                cycle, result.StatusCode, result.RetryCount, result.CircuitState, result.Meters.Count, mapped.SkippedMeters, mapped.Messages.Count);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {

@@ -3,8 +3,17 @@ using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Options;
 using Notification;
+using Serilog;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSerilog(
+    (services, configuration) => configuration
+        .ReadFrom.Configuration(builder.Configuration)
+        .ReadFrom.Services(services)
+        .Enrich.FromLogContext()
+        .WriteTo.Console(
+            outputTemplate: "{Timestamp:yyyy-MM-ddTHH:mm:ss.fff} [{Level:u3}] {Message:lj}{NewLine}{Exception}"),
+    writeToProviders: true);
 
 builder.Services.AddOptions<FrontendCorsOptions>()
     .Bind(builder.Configuration.GetSection(FrontendCorsOptions.SectionName))
@@ -42,8 +51,10 @@ static bool IsHttpOrigin(string origin)
 static async Task<IResult> NotifyReading(
     HttpRequest request,
     IHubContext<ReadingsHub> hub,
+    ILoggerFactory loggerFactory,
     CancellationToken cancellationToken)
 {
+    var logger = loggerFactory.CreateLogger("Notification.Readings");
     JsonDocument document;
     try
     {
@@ -51,17 +62,28 @@ static async Task<IResult> NotifyReading(
     }
     catch (JsonException)
     {
+        logger.LogWarning("Rejected unreadable reading notice");
         return Results.BadRequest();
     }
 
     using (document)
     {
-        if (!ReadingPersistedNotification.TryRead(document.RootElement, out var reading))
+        if (!ReadingPersistedNotification.TryRead(document.RootElement, out var reading) || reading is null)
         {
+            logger.LogWarning("Rejected incomplete reading notice");
             return Results.BadRequest();
         }
 
-        await hub.Clients.All.SendAsync("ReadingUpdated", reading, cancellationToken);
+        using (logger.BeginScope(new Dictionary<string, object> { ["ReadingId"] = reading.ReadingId }))
+        {
+            await hub.Clients.All.SendAsync("ReadingUpdated", reading, cancellationToken);
+            logger.LogInformation(
+                "Broadcast readingId {ReadingId} location {Location} type {Type}",
+                reading.ReadingId,
+                reading.Location,
+                reading.Type);
+        }
+
         return Results.NoContent();
     }
 }

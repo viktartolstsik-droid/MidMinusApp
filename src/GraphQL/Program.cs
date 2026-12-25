@@ -4,6 +4,9 @@ using GraphQL;
 using Serilog;
 
 var builder = WebApplication.CreateBuilder(args);
+// CreateBuilder already adds the console logger. writeToProviders keeps extra providers
+// such as the test collector, so the default console must go or every line is written twice.
+builder.Logging.ClearProviders();
 builder.Services.AddSerilog(
     (services, configuration) => configuration
         .ReadFrom.Configuration(builder.Configuration)

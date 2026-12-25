@@ -21,7 +21,7 @@ public sealed class ReadingNoticeSender(
                 }
                 catch (Exception ex)
                 {
-                    logger.LogWarning(ex, "Notice for reading {ReadingId} failed", notice.Id);
+                    logger.LogWarning(ex, "Notice for readingId {ReadingId} failed", notice.Id);
                 }
             }
         }

@@ -162,59 +162,89 @@ public sealed class ReadingConsumer(
             // Poison cannot become a row, so it is dead-lettered on the first delivery instead of spending the delivery limit.
             logger.LogWarning("Rejected unreadable reading for delivery {DeliveryTag}", delivery.DeliveryTag);
             await RejectAsync(channel, delivery.DeliveryTag, stoppingToken);
+            logger.LogWarning("Nacked delivery {DeliveryTag} without requeue", delivery.DeliveryTag);
             return;
         }
 
-        try
+        using (logger.BeginScope(new Dictionary<string, object>
         {
-            var save = await store.SaveAsync(message, stoppingToken);
-            switch (save.Result)
-            {
-                case ReadingSaveResult.Stored:
-                    logger.LogInformation(
-                        "Stored reading messageId {MessageId} sourceId {SourceId}",
-                        message.MessageId,
-                        message.SourceId);
-                    await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stoppingToken);
-                    // The notice leaves this handler immediately, so the next reading is not held behind HTTP.
-                    notices.TryEnqueue(save.Reading!);
-                    break;
-                case ReadingSaveResult.Duplicate:
-                    // The same poll was delivered again. The unique pair is already stored, so the redelivery is done.
-                    logger.LogInformation(
-                        "Duplicate reading messageId {MessageId} sourceId {SourceId}",
-                        message.MessageId,
-                        message.SourceId);
-                    await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stoppingToken);
-                    break;
-                case ReadingSaveResult.Rejected:
-                    await RejectAsync(channel, delivery.DeliveryTag, stoppingToken);
-                    break;
-                case ReadingSaveResult.Unavailable:
-                    logger.LogWarning(
-                        "Postgres unavailable for messageId {MessageId} sourceId {SourceId}; returning the delivery to the queue",
-                        message.MessageId,
-                        message.SourceId);
-                    await Task.Delay(_options.RequeueDelay, stoppingToken);
-                    await ReturnAsync(channel, delivery.DeliveryTag, stoppingToken);
-                    break;
-            }
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            ["MessageId"] = message.MessageId,
+            ["SourceId"] = message.SourceId,
+        }))
         {
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Failed to accept delivery {DeliveryTag}; returning it to the queue", delivery.DeliveryTag);
             try
             {
-                await Task.Delay(_options.RequeueDelay, CancellationToken.None);
+                var save = await store.SaveAsync(message, stoppingToken);
+                switch (save.Result)
+                {
+                    case ReadingSaveResult.Stored:
+                        logger.LogInformation(
+                            "Stored reading messageId {MessageId} sourceId {SourceId} readingId {ReadingId}",
+                            message.MessageId,
+                            message.SourceId,
+                            save.Reading!.Id);
+                        await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stoppingToken);
+                        logger.LogInformation(
+                            "Acked messageId {MessageId} sourceId {SourceId} readingId {ReadingId}",
+                            message.MessageId,
+                            message.SourceId,
+                            save.Reading.Id);
+                        // The notice leaves this handler immediately, so the next reading is not held behind HTTP.
+                        notices.TryEnqueue(save.Reading);
+                        break;
+                    case ReadingSaveResult.Duplicate:
+                        // The same poll was delivered again. The unique pair is already stored, so the redelivery is done.
+                        logger.LogInformation(
+                            "Duplicate reading messageId {MessageId} sourceId {SourceId}",
+                            message.MessageId,
+                            message.SourceId);
+                        await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, stoppingToken);
+                        logger.LogInformation(
+                            "Acked duplicate messageId {MessageId} sourceId {SourceId}",
+                            message.MessageId,
+                            message.SourceId);
+                        break;
+                    case ReadingSaveResult.Rejected:
+                        await RejectAsync(channel, delivery.DeliveryTag, stoppingToken);
+                        logger.LogWarning(
+                            "Nacked messageId {MessageId} sourceId {SourceId} without requeue",
+                            message.MessageId,
+                            message.SourceId);
+                        break;
+                    case ReadingSaveResult.Unavailable:
+                        logger.LogWarning(
+                            "Postgres unavailable for messageId {MessageId} sourceId {SourceId}; returning the delivery to the queue",
+                            message.MessageId,
+                            message.SourceId);
+                        await Task.Delay(_options.RequeueDelay, stoppingToken);
+                        await ReturnAsync(channel, delivery.DeliveryTag, stoppingToken);
+                        logger.LogWarning(
+                            "Nacked messageId {MessageId} sourceId {SourceId} with requeue",
+                            message.MessageId,
+                            message.SourceId);
+                        break;
+                }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
             }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to accept delivery {DeliveryTag}; returning it to the queue", delivery.DeliveryTag);
+                try
+                {
+                    await Task.Delay(_options.RequeueDelay, CancellationToken.None);
+                }
+                catch (OperationCanceledException)
+                {
+                }
 
-            await ReturnAsync(channel, delivery.DeliveryTag, CancellationToken.None);
+                await ReturnAsync(channel, delivery.DeliveryTag, CancellationToken.None);
+                logger.LogWarning(
+                    "Nacked messageId {MessageId} sourceId {SourceId} with requeue",
+                    message.MessageId,
+                    message.SourceId);
+            }
         }
     }
 

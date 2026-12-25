@@ -1,7 +1,19 @@
 using Ingestor;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Serilog;
 
 var builder = WebApplication.CreateBuilder(args);
+// CreateBuilder already adds the console logger. writeToProviders keeps extra providers
+// such as the test collector, so the default console must go or every line is written twice.
+builder.Logging.ClearProviders();
+builder.Services.AddSerilog(
+    (services, configuration) => configuration
+        .ReadFrom.Configuration(builder.Configuration)
+        .ReadFrom.Services(services)
+        .Enrich.FromLogContext()
+        .WriteTo.Console(
+            outputTemplate: "{Timestamp:yyyy-MM-ddTHH:mm:ss.fff} [{Level:u3}] {Message:lj}{NewLine}{Exception}"),
+    writeToProviders: true);
 
 builder.Services.AddOptions<WeakAppOptions>()
     .Bind(builder.Configuration.GetSection(WeakAppOptions.SectionName))

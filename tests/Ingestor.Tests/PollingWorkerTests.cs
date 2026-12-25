@@ -1,6 +1,7 @@
 using System.Net;
 using Contracts;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 namespace Ingestor.Tests;
 
@@ -81,6 +82,48 @@ public sealed class PollingWorkerTests
     }
 
     [Fact]
+    public async Task Success_LogsPublishedMessageIdAndPollSummary()
+    {
+        var publisher = new FakePublisher();
+        var logger = new CollectingLogger<PollingWorker>();
+        using var provider = BuildProvider(new StubHandler(StubHandler.Json(ThreeMeters)), publisher, logger);
+
+        await PollOnceAsync(provider);
+
+        var published = Assert.Single(publisher.Batches);
+        foreach (var message in published)
+        {
+            Assert.True(logger.Contains($"Published reading messageId {message.MessageId} sourceId {message.SourceId}"));
+        }
+
+        Assert.True(logger.Contains("HTTP status 200"));
+        Assert.True(logger.Contains("retries 0"));
+        Assert.True(logger.Contains("circuit Closed"));
+        Assert.True(logger.Contains("skipped 0"));
+        Assert.True(logger.Contains("published 5 messages"));
+        Assert.DoesNotContain(logger.Snapshot(), line => line.Contains("test-key", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task FailedPoll_LogsStatusRetriesAndCircuit()
+    {
+        var publisher = new FakePublisher();
+        var logger = new CollectingLogger<PollingWorker>();
+        using var provider = BuildProvider(
+            new StubHandler(StubHandler.Status(HttpStatusCode.Unauthorized)),
+            publisher,
+            logger);
+
+        await PollOnceAsync(provider);
+
+        Assert.Equal(0, publisher.Calls);
+        Assert.True(logger.Contains("HTTP status 401"));
+        Assert.True(logger.Contains("retries 0"));
+        Assert.True(logger.Contains("circuit Closed"));
+        Assert.DoesNotContain(logger.Snapshot(), line => line.Contains("test-key", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task PublishFailure_DoesNotThrowAndNextCycleRetries()
     {
         var publisher = new FakePublisher(failures: 1);
@@ -100,7 +143,10 @@ public sealed class PollingWorkerTests
     private static PollingWorker CreateWorker(IServiceProvider provider) =>
         ActivatorUtilities.CreateInstance<PollingWorker>(provider);
 
-    private static ServiceProvider BuildProvider(StubHandler handler, FakePublisher publisher)
+    private static ServiceProvider BuildProvider(
+        StubHandler handler,
+        FakePublisher publisher,
+        CollectingLogger<PollingWorker>? logger = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -113,7 +159,47 @@ public sealed class PollingWorkerTests
         services.AddWeakAppClient(retryDelay: TimeSpan.FromMilliseconds(1))
             .ConfigurePrimaryHttpMessageHandler(() => handler);
         services.AddSingleton<IReadingPublisher>(publisher);
+        if (logger is not null)
+        {
+            services.AddSingleton<ILogger<PollingWorker>>(logger);
+        }
+
         return services.BuildServiceProvider();
+    }
+
+    private sealed class CollectingLogger<T> : ILogger<T>
+    {
+        private readonly object _gate = new();
+
+        private readonly List<string> _messages = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (_gate)
+            {
+                _messages.Add(formatter(state, exception));
+            }
+        }
+
+        public bool Contains(string text)
+        {
+            lock (_gate)
+            {
+                return _messages.Exists(message => message.Contains(text, StringComparison.Ordinal));
+            }
+        }
+
+        public string[] Snapshot()
+        {
+            lock (_gate)
+            {
+                return [.. _messages];
+            }
+        }
     }
 
     private sealed class FakePublisher(int failures = 0) : IReadingPublisher

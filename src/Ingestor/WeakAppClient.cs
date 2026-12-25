@@ -4,12 +4,14 @@ using Polly.Timeout;
 
 namespace Ingestor;
 
-public sealed class WeakAppClient(HttpClient http)
+public sealed class WeakAppClient(HttpClient http, CircuitBreakerStateProvider circuit)
 {
     public const string MetersPath = "meters";
 
     public async Task<PollResult> GetMetersAsync(CancellationToken cancellationToken)
     {
+        WeakAppCallContext.Begin();
+
         HttpResponseMessage response;
         try
         {
@@ -17,15 +19,15 @@ public sealed class WeakAppClient(HttpClient http)
         }
         catch (BrokenCircuitException)
         {
-            return PollResult.Failed(PollOutcome.CircuitOpen);
+            return Complete(PollResult.Failed(PollOutcome.CircuitOpen));
         }
         catch (TimeoutRejectedException)
         {
-            return PollResult.Failed(PollOutcome.Timeout);
+            return Complete(PollResult.Failed(PollOutcome.Timeout));
         }
         catch (HttpRequestException)
         {
-            return PollResult.Failed(PollOutcome.Unreachable);
+            return Complete(PollResult.Failed(PollOutcome.Unreachable));
         }
 
         using (response)
@@ -33,7 +35,7 @@ public sealed class WeakAppClient(HttpClient http)
             var status = (int)response.StatusCode;
             if (status == 200)
             {
-                return await ReadMetersAsync(response.Content, cancellationToken);
+                return Complete(await ReadMetersAsync(response.Content, cancellationToken));
             }
 
             var outcome = status switch
@@ -43,7 +45,7 @@ public sealed class WeakAppClient(HttpClient http)
                 >= 500 => PollOutcome.ServerError,
                 _ => PollOutcome.UnexpectedStatus,
             };
-            return PollResult.Failed(outcome, status);
+            return Complete(PollResult.Failed(outcome, status));
         }
     }
 
@@ -68,4 +70,11 @@ public sealed class WeakAppClient(HttpClient http)
             return PollResult.Failed(PollOutcome.MalformedBody, 200);
         }
     }
+
+    private PollResult Complete(PollResult result) =>
+        result with
+        {
+            RetryCount = WeakAppCallContext.RetryCount,
+            CircuitState = circuit.CircuitState.ToString(),
+        };
 }

@@ -64,6 +64,8 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
             Assert.Null(row.Unit);
             Assert.NotEqual(Guid.Empty, row.Id);
             Assert.NotEqual(default, row.CreatedAt);
+            Assert.True(logger.Contains($"readingId {row.Id}"));
+            Assert.True(logger.Contains($"Acked messageId {message.MessageId}"));
             Assert.Null(await PeekDeadLetterAsync(queue));
         }
         finally
@@ -92,6 +94,7 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
             await PublishAsync(queue, Serialize(first));
             await PublishAsync(queue, Serialize(second));
             await WaitUntilAsync(() => logger.Contains($"Duplicate reading messageId {second.MessageId}"));
+            await WaitUntilAsync(() => logger.Contains($"Acked duplicate messageId {second.MessageId}"));
             await WaitUntilAsync(() => notifier.Count >= 1);
             await Task.Delay(200);
             await WaitUntilSettledAsync(queue);
@@ -155,6 +158,7 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
             Assert.Equal("not-json", Encoding.UTF8.GetString(deadLetter.Body.Span));
             Assert.True(DeliveryCount(deadLetter) < RawReadingTransport.DeliveryLimit);
             Assert.DoesNotContain(logger.Snapshot(), message => message.Contains("Stored reading", StringComparison.Ordinal));
+            Assert.True(logger.Contains("Nacked delivery"));
             await WaitUntilSettledAsync(queue);
         }
         finally

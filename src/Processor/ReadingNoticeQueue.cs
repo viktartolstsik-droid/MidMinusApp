@@ -36,7 +36,7 @@ public sealed class ReadingNoticeQueue : IReadingNoticeQueue
             return true;
         }
 
-        _logger.LogWarning("Dropped notice for reading {ReadingId}; the notification queue is full", reading.Id);
+        _logger.LogWarning("Dropped notice for readingId {ReadingId}; the notification queue is full", reading.Id);
         return false;
     }
 }

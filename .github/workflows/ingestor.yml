@@ -28,7 +28,7 @@ jobs:
 
       - run: dotnet restore tests/Ingestor.Tests/Ingestor.Tests.csproj
       - run: dotnet build tests/Ingestor.Tests/Ingestor.Tests.csproj --no-restore
-      - run: dotnet test tests/Ingestor.Tests/Ingestor.Tests.csproj --no-build
+      - run: dotnet test tests/Ingestor.Tests/Ingestor.Tests.csproj --no-build /p:CollectCoverage=true /p:Threshold=70 /p:ThresholdType=line /p:Include="[Ingestor]Ingestor.ReadingMapper*"
 
       - run: dotnet format src/Contracts/Contracts.csproj --verify-no-changes --no-restore
       - run: dotnet format src/Ingestor/Ingestor.csproj --verify-no-changes --no-restore

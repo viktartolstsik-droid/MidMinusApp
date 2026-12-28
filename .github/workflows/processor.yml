@@ -29,7 +29,7 @@ jobs:
 
       - run: dotnet restore tests/Processor.Tests/Processor.Tests.csproj
       - run: dotnet build tests/Processor.Tests/Processor.Tests.csproj --no-restore
-      - run: dotnet test tests/Processor.Tests/Processor.Tests.csproj --no-build
+      - run: dotnet test tests/Processor.Tests/Processor.Tests.csproj --no-build /p:CollectCoverage=true /p:Threshold=70 /p:ThresholdType=line /p:Include="[Processor]Processor.ReadingStore*"
 
       - run: dotnet format src/Contracts/Contracts.csproj --verify-no-changes --no-restore
       - run: dotnet format src/Processor/Processor.csproj --verify-no-changes --no-restore

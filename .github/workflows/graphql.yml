@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "src/GraphQL/**"
+      - "src/Processor/**"
+      - "src/Contracts/**"
       - "tests/GraphQL.Tests/**"
       - ".dockerignore"
       - ".github/workflows/graphql.yml"

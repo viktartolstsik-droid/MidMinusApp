@@ -5,6 +5,7 @@ on:
     paths:
       - "src/Processor/**"
       - "src/Contracts/**"
+      - "src/Notification/**"
       - "tests/Processor.Tests/**"
       - ".dockerignore"
       - ".github/workflows/processor.yml"

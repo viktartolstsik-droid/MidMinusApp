@@ -1,0 +1,35 @@
+name: GraphQL
+
+on:
+  pull_request:
+    paths:
+      - "src/GraphQL/**"
+      - "tests/GraphQL.Tests/**"
+      - ".dockerignore"
+      - ".github/workflows/graphql.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - run: dotnet restore tests/GraphQL.Tests/GraphQL.Tests.csproj
+      - run: dotnet build tests/GraphQL.Tests/GraphQL.Tests.csproj --no-restore
+      - run: dotnet test tests/GraphQL.Tests/GraphQL.Tests.csproj --no-build
+
+      - run: dotnet format src/GraphQL/GraphQL.csproj --verify-no-changes --no-restore
+      - run: dotnet format tests/GraphQL.Tests/GraphQL.Tests.csproj --verify-no-changes --no-restore
+
+      - run: docker build -f src/GraphQL/Dockerfile .

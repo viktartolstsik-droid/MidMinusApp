@@ -1,0 +1,37 @@
+name: Processor
+
+on:
+  pull_request:
+    paths:
+      - "src/Processor/**"
+      - "src/Contracts/**"
+      - "tests/Processor.Tests/**"
+      - ".dockerignore"
+      - ".github/workflows/processor.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - run: dotnet restore tests/Processor.Tests/Processor.Tests.csproj
+      - run: dotnet build tests/Processor.Tests/Processor.Tests.csproj --no-restore
+      - run: dotnet test tests/Processor.Tests/Processor.Tests.csproj --no-build
+
+      - run: dotnet format src/Contracts/Contracts.csproj --verify-no-changes --no-restore
+      - run: dotnet format src/Processor/Processor.csproj --verify-no-changes --no-restore
+      - run: dotnet format tests/Processor.Tests/Processor.Tests.csproj --verify-no-changes --no-restore
+
+      - run: docker build -f src/Processor/Dockerfile .

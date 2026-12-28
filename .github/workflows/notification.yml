@@ -1,0 +1,35 @@
+name: Notification
+
+on:
+  pull_request:
+    paths:
+      - "src/Notification/**"
+      - "tests/Notification.Tests/**"
+      - ".dockerignore"
+      - ".github/workflows/notification.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - run: dotnet restore tests/Notification.Tests/Notification.Tests.csproj
+      - run: dotnet build tests/Notification.Tests/Notification.Tests.csproj --no-restore
+      - run: dotnet test tests/Notification.Tests/Notification.Tests.csproj --no-build
+
+      - run: dotnet format src/Notification/Notification.csproj --verify-no-changes --no-restore
+      - run: dotnet format tests/Notification.Tests/Notification.Tests.csproj --verify-no-changes --no-restore
+
+      - run: docker build -f src/Notification/Dockerfile .

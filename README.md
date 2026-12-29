@@ -1,65 +1,152 @@
+<div align="center">
+
 # MidMinusApp
 
-Система собирает показания из WeakApp, складывает их в очередь, пишет в PostgreSQL и показывает на дашборде. Источник специально отвечает медленно и с ошибками: уже принятые данные при этом не теряются.
+**Показания датчиков в реальном времени из источника, который постоянно сбоит**
 
-## Что установить
+![.NET 10](https://img.shields.io/badge/.NET-10-143d7a?logo=dotnet&logoColor=white)
+![React 19](https://img.shields.io/badge/React-19-143d7a?logo=react&logoColor=white)
+![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-143d7a?logo=postgresql&logoColor=white)
+![RabbitMQ 3](https://img.shields.io/badge/RabbitMQ-3-143d7a?logo=rabbitmq&logoColor=white)
+![Docker Compose](https://img.shields.io/badge/Docker-Compose-c6a15b?logo=docker&logoColor=white)
 
-- [Docker](https://docs.docker.com/get-docker/) с Docker Compose
-- Git
+[Быстрый старт](#быстрый-старт) · [Как устроено](#как-устроено) · [Экраны](#экраны) · [Тесты](#тесты) · [Документы](#документы)
 
-Этого достаточно, чтобы поднять весь стенд. Отдельно ставить .NET, Node.js, PostgreSQL или RabbitMQ не нужно.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/rooms-dark.png">
+  <img src="docs/images/rooms-light.png" alt="Дашборд: последние показания в шести комнатах" width="900">
+</picture>
 
-## Как поднять
+</div>
 
-1. Склонируйте репозиторий и откройте его каталог.
-2. Скопируйте пример настроек в `.env`. Файл `.env` в git не попадает.
+MidMinusApp опрашивает WeakApp, проводит показания через очередь, сохраняет их в PostgreSQL и сразу показывает на дашборде. WeakApp намеренно ненадёжен: часто отвечает ошибкой, иногда присылает пустой список или молчит полминуты. Система рассчитана на это и не теряет то, что уже приняла.
 
-   Windows (PowerShell):
+## Что умеет
 
-   ```powershell
-   Copy-Item .env.example .env
-   ```
+- **Переживает сбои источника.** Повторяет временные ошибки, соблюдает лимит запросов и делает паузу, если источник не отвечает.
+- **Не теряет принятое.** Сообщение уходит из очереди только после записи в базу. То, что записать не удалось, попадает в отдельную очередь для разбора.
+- **Отсеивает повторы.** Одно и то же сообщение, доставленное дважды, даёт одну строку в базе.
+- **Обновляется само.** Новые показания появляются на экране без перезагрузки страницы.
+- **Отдаёт данные через GraphQL и REST:** последние значения, историю и сводки по комнатам и типам.
 
-   Linux и macOS:
+## Быстрый старт
 
-   ```bash
-   cp .env.example .env
-   ```
+Нужны [Docker](https://docs.docker.com/get-docker/) с Docker Compose и Git. Остальное соберётся в контейнерах.
 
-3. При необходимости поменяйте пароли в `.env`. Ключ WeakApp оставьте `supersecret`: источник принимает только его.
-4. Соберите и запустите сервисы:
+```bash
+git clone https://github.com/viktartolstsik-droid/MidMinusApp.git
+cd MidMinusApp
+cp .env.example .env
+docker compose up --build -d --wait
+```
 
-   ```bash
-   docker compose up --build
-   ```
+Команды одинаковы для PowerShell, Linux и macOS. Когда последняя завершится, откройте **[localhost:3000](http://localhost:3000)**. Первый запуск дольше следующих: Docker скачивает образы и собирает сервисы.
 
-Первый запуск дольше следующих: Docker скачивает образы и собирает WeakApp из его репозитория. Дождитесь, пока контейнеры станут healthy.
-
-Остановить стенд: `docker compose down`. Данные Postgres и RabbitMQ лежат в томах и переживают перезапуск. Чтобы начать с пустой базы, удалите тома: `docker compose down -v`.
-
-## Куда открыть
+> [!NOTE]
+> Первые показания появляются примерно через минуту, иногда позже: источник может начать с ошибки. До этого на дашборде написано «No readings».
 
 | Что | Адрес |
 |---|---|
-| Дашборд | http://localhost:3000 |
-| GraphQL | http://localhost:5001/graphql |
-| REST | http://localhost:5001/api/readings |
-| RabbitMQ UI | http://localhost:15672 |
-| WeakApp | http://localhost:8080 |
+| Дашборд | [localhost:3000](http://localhost:3000) |
+| GraphQL | [localhost:5001/graphql](http://localhost:5001/graphql) |
+| REST | [localhost:5001/api/readings/latest](http://localhost:5001/api/readings/latest) |
+| RabbitMQ | [localhost:15672](http://localhost:15672) |
 
-В RabbitMQ UI войдите логином и паролем из `.env` (`RABBITMQ_USER` и `RABBITMQ_PASSWORD`). GraphQL в браузере открывает Nitro. Если схема не загрузилась сама, в Connection Settings укажите HTTP endpoint `http://localhost:5001/graphql` и SDL `http://localhost:5001/graphql?sdl`. REST на том же порту отдаёт те же показания JSON-ом, например `/api/readings/latest`.
+<details>
+<summary><b>Настройки и пароли</b></summary>
 
-Проверка, что сервисы живы: `http://localhost:5001/health` и `http://localhost:5002/health`.
+<br>
 
-## Что считать нормальным
+Для запуска на своём компьютере в `.env` ничего менять не нужно. Логин и пароль для RabbitMQ лежат там же.
 
-WeakApp — слабый источник. Он может ответить через 30–35 секунд, вернуть 429, 5xx или пустой список. Ingestor ждёт ответ до 45 секунд, повторяет временные сбои и сам не падает. Опрос идёт примерно раз в 10 секунд.
+Если стенд будет доступен другим по сети, задайте свои `POSTGRES_PASSWORD` и `RABBITMQ_PASSWORD` до первого запуска. Пароли сохраняются вместе с данными, поэтому поменять их позже одной правкой `.env` не получится.
 
-Пока не прошёл первый удачный опрос и Processor не записал строки, на дашборде пустые карточки и график с надписью «No readings». Это ожидаемо в первые секунды после запуска, а иногда и дольше, если WeakApp как раз отвечает ошибкой. Подождите около минуты: цифры появятся сами, дальше экран обновляется по мере новых записей.
+</details>
 
-Демо-данные в обычном compose выключены. Дашборд показывает только то, что успел записать живой конвейер.
+<details>
+<summary><b>Остановить или начать заново</b></summary>
+
+<br>
+
+```bash
+docker compose down      # остановить, данные сохранятся
+docker compose down -v   # остановить и удалить все данные
+```
+
+</details>
+
+<details>
+<summary><b>Если что-то не работает</b></summary>
+
+<br>
+
+- **Долго нет данных.** Посмотрите `docker compose logs -f ingestor`. Ошибки 429 и 5xx от WeakApp — это нормально, опрос продолжится сам.
+- **Контейнер не становится healthy.** `docker compose ps` покажет какой, а `docker compose logs <сервис>` — почему.
+- **Порт занят.** Стенду нужны порты 3000, 5001, 5002, 5432, 5672, 8080 и 15672.
+- **GraphQL не загрузил схему.** В Connection Settings укажите endpoint `http://localhost:5001/graphql` и схему `http://localhost:5001/graphql?sdl`.
+
+</details>
+
+## Как устроено
+
+```mermaid
+flowchart LR
+    weakapp([WeakApp]) -->|опрос| ingestor[Ingestor]
+    ingestor --> queue[[RabbitMQ]]
+    queue --> processor[Processor]
+    processor -->|запись| db[(PostgreSQL)]
+    db -->|чтение| graphql[GraphQL]
+    graphql --> frontend[Дашборд]
+    processor -->|новое показание| notification[Notification]
+    notification -->|SignalR| frontend
+```
+
+| Сервис | Что делает | На чём |
+|---|---|---|
+| [Ingestor](src/Ingestor) | Опрашивает WeakApp каждые 10 секунд и кладёт показания в очередь | .NET, Polly |
+| [Processor](src/Processor) | Проверяет показания, убирает повторы, пишет в базу | .NET, EF Core |
+| [GraphQL](src/GraphQL) | Отдаёт показания и сводки через GraphQL и REST | .NET, Hot Chocolate |
+| [Notification](src/Notification) | Сообщает дашборду о новых записях | .NET, SignalR |
+| [Frontend](src/Frontend) | Показывает комнаты, графики и сводки | React, Apollo, Recharts |
+
+## Экраны
+
+**Charts** — как менялись показания в каждой комнате за выбранный период.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/charts-dark.png">
+  <img src="docs/images/charts-light.png" alt="Графики показаний по комнатам за декабрь" width="900">
+</picture>
+
+**Summaries** — среднее, минимум, максимум и последнее значение по комнатам и типам.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/summaries-dark.png">
+  <img src="docs/images/summaries-light.png" alt="Сводные таблицы по комнатам и типам показаний" width="900">
+</picture>
+
+Светлая и тёмная темы переключаются кнопкой в шапке.
+
+## Тесты
+
+Для сервисов нужны .NET 10 SDK и запущенный Docker: часть тестов поднимает настоящие PostgreSQL и RabbitMQ. Для дашборда нужен Node.js 22.
+
+```bash
+dotnet test tests/Ingestor.Tests
+dotnet test tests/Processor.Tests
+dotnet test tests/GraphQL.Tests
+dotnet test tests/Notification.Tests
+
+cd src/Frontend
+npm ci
+npm test
+```
+
+В каждом PR GitHub Actions собирает и проверяет те сервисы, которые он затрагивает.
 
 ## Документы
 
-- [Solution Design](docs/solution-design.md) — устройство системы, контракты и схема базы
-- [Roadmap](docs/ROADMAP.md) — нарезка работы на задачи
+- [Solution Design](docs/solution-design.md) — решения, контракты и схема базы
+- [Архитектура C4](docs/architecture-c4.md) — схемы от общего вида до контейнеров
+- [Исследование WeakApp](docs/weakapp-research.md) — как именно сбоит источник
+- [Roadmap](docs/ROADMAP.md) — как работа разбита на задачи

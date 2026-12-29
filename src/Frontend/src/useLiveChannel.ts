@@ -1,11 +1,11 @@
 import { HubConnectionBuilder, type HubConnection } from '@microsoft/signalr'
 import { useEffect, useRef, useState } from 'react'
-import type { LiveStatus } from './liveChannel.ts'
+import { liveLocation, type LiveStatus } from './liveChannel.ts'
 import { signalrEndpoint } from './runtimeConfig.ts'
 
 const retryMs = 3000
 
-export function useLiveChannel(onReading: () => void): LiveStatus {
+export function useLiveChannel(onReading: (location: string | null) => void): LiveStatus {
   const [status, setStatus] = useState<LiveStatus>('connecting')
   const onReadingRef = useRef(onReading)
 
@@ -53,8 +53,8 @@ export function useLiveChannel(onReading: () => void): LiveStatus {
         })
     }
 
-    connection.on('ReadingUpdated', () => {
-      onReadingRef.current()
+    connection.on('ReadingUpdated', (payload: unknown) => {
+      onReadingRef.current(liveLocation(payload))
     })
     connection.onreconnecting(() => {
       if (!cancelled) {
@@ -64,7 +64,7 @@ export function useLiveChannel(onReading: () => void): LiveStatus {
     connection.onreconnected(() => {
       if (!cancelled) {
         setStatus('live')
-        onReadingRef.current()
+        onReadingRef.current(null)
       }
     })
     connection.onclose(() => {

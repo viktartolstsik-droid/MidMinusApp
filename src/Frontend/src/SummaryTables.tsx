@@ -67,6 +67,7 @@ function SummaryFrame({
   rows,
   loading,
   error,
+  hint,
 }: {
   id: string
   title: string
@@ -75,7 +76,17 @@ function SummaryFrame({
   rows: SummaryRow[]
   loading: boolean
   error?: { message: string }
+  hint?: string
 }) {
+  if (hint) {
+    return (
+      <section aria-labelledby={id}>
+        <h2 id={id}>{title}</h2>
+        <p className="status">{hint}</p>
+      </section>
+    )
+  }
+
   const showLoading = interval.waiting || (interval.range !== null && loading && rows.length === 0)
   const showError = interval.error ?? (!showLoading && rows.length === 0 ? error : undefined)
   const empty = !showLoading && !showError && (interval.newestEmpty || rows.length === 0)
@@ -92,29 +103,30 @@ function SummaryFrame({
       {empty ? <p className="status">No readings</p> : null}
       {!showLoading && !showError && rows.length > 0 ? (
         <div className="table-wrap">
-          <table className="summary-table">
-            <thead>
-              <tr>
-                <th>{labelHeader}</th>
-                <th className="num">Average</th>
-                <th className="num">Minimum</th>
-                <th className="num">Maximum</th>
-                <th className="num">Count</th>
-                <th className="num">Latest</th>
+          {/* Phones lay the rows out as cards; explicit roles keep this a table for screen readers. */}
+          <table className="summary-table" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader">{labelHeader}</th>
+                <th role="columnheader" className="num">Average</th>
+                <th role="columnheader" className="num">Minimum</th>
+                <th role="columnheader" className="num">Maximum</th>
+                <th role="columnheader" className="num">Count</th>
+                <th role="columnheader" className="num">Latest</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {rows.map((row) => (
-                <tr key={row.key}>
-                  <td>
+                <tr role="row" key={row.key}>
+                  <td role="cell" className="row-name">
                     {row.label}
                     {row.unit ? <span className="metric-unit">{row.unit}</span> : null}
                   </td>
-                  <td className="num">{formatValue(row.avg)}</td>
-                  <td className="num">{formatValue(row.min)}</td>
-                  <td className="num">{formatValue(row.max)}</td>
-                  <td className="num">{row.count}</td>
-                  <td className="num">
+                  <td role="cell" className="num" data-label="Average">{formatValue(row.avg)}</td>
+                  <td role="cell" className="num" data-label="Minimum">{formatValue(row.min)}</td>
+                  <td role="cell" className="num" data-label="Maximum">{formatValue(row.max)}</td>
+                  <td role="cell" className="num" data-label="Count">{row.count}</td>
+                  <td role="cell" className="num is-latest" data-label="Latest">
                     {formatValue(row.latestValue)}
                     {row.latestAt ? (
                       <time dateTime={row.latestAt}>{formatUtc(row.latestAt)}</time>
@@ -134,16 +146,18 @@ function useSummaryQuery<TData>(
   query: typeof ByLocationQuery,
   interval: ReadingInterval,
   extra: { location?: string | null; type?: string | null },
+  skip = false,
 ) {
   return useQuery<TData>(
     query,
-    interval.range
+    interval.range && !skip
       ? {
           variables: {
             from: interval.range.from,
             to: interval.range.to,
             ...extra,
           },
+          fetchPolicy: 'cache-and-network',
           notifyOnNetworkStatusChange: false,
         }
       : skipToken,
@@ -157,9 +171,9 @@ export function LocationSummary({
   interval: ReadingInterval
   filters: ReadingFilters
 }) {
-  const result = useSummaryQuery<LocationData>(ByLocationQuery, interval, {
-    type: optionalFilter(filters.type),
-  })
+  const type = optionalFilter(filters.type)
+  // Without a type the average would mix energy, CO₂, humidity, and motion.
+  const result = useSummaryQuery<LocationData>(ByLocationQuery, interval, { type }, type === null)
   const rows =
     result.data?.aggregationsByLocation.map((row) => ({
       ...row,
@@ -173,6 +187,7 @@ export function LocationSummary({
       id="by-location"
       title="By location"
       labelHeader="Location"
+      hint={type === null ? 'Choose a type above to compare rooms.' : undefined}
       interval={interval}
       rows={rows}
       loading={result.loading}

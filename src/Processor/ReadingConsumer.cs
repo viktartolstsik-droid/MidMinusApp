@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Contracts;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
@@ -157,14 +158,22 @@ public sealed class ReadingConsumer(
 
     private async Task HandleAsync(IChannel channel, BasicDeliverEventArgs delivery, CancellationToken stoppingToken)
     {
+        using var activity = Tracing.Source.StartActivity("store reading");
+
         if (!ReadingPayload.TryRead(delivery.Body.Span, out var message) || message is null)
         {
+            activity?.SetTag("reading.result", "Unreadable");
+            activity?.SetStatus(ActivityStatusCode.Error, "Unreadable message");
             // Poison cannot become a row, so it is dead-lettered on the first delivery instead of spending the delivery limit.
             logger.LogWarning("Rejected unreadable reading for delivery {DeliveryTag}", delivery.DeliveryTag);
             await RejectAsync(channel, delivery.DeliveryTag, stoppingToken);
             logger.LogWarning("Nacked delivery {DeliveryTag} without requeue", delivery.DeliveryTag);
             return;
         }
+
+        // The same id is in the logs of both services, so a span leads to its log lines.
+        activity?.SetTag("messaging.message.id", message.MessageId.ToString());
+        activity?.SetTag("reading.source_id", message.SourceId);
 
         using (logger.BeginScope(new Dictionary<string, object>
         {
@@ -175,6 +184,12 @@ public sealed class ReadingConsumer(
             try
             {
                 var save = await store.SaveAsync(message, stoppingToken);
+                activity?.SetTag("reading.result", save.Result.ToString());
+                if (save.Result is ReadingSaveResult.Rejected or ReadingSaveResult.Unavailable)
+                {
+                    activity?.SetStatus(ActivityStatusCode.Error, save.Result.ToString());
+                }
+
                 switch (save.Result)
                 {
                     case ReadingSaveResult.Stored:
@@ -230,6 +245,7 @@ public sealed class ReadingConsumer(
             }
             catch (Exception ex)
             {
+                activity?.SetStatus(ActivityStatusCode.Error, ex.GetType().Name);
                 logger.LogWarning(ex, "Failed to accept delivery {DeliveryTag}; returning it to the queue", delivery.DeliveryTag);
                 try
                 {

@@ -61,12 +61,23 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  # Nothing waits for Jaeger: readings must flow even when traces have nowhere to go.
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    # Traces live in memory. The default limit of 100000 traces would grow for days on a poll every 10 seconds.
+    command: ["--set=extensions.jaeger_storage.backends.some_storage.memory.max_traces=500"]
+    ports:
+      # The UI has no login, so it is reachable only from this computer.
+      - "127.0.0.1:16686:16686"
+    restart: unless-stopped
+
   ingestor:
     build:
       context: .
       dockerfile: src/Ingestor/Dockerfile
     image: midminusapp/ingestor:local
     environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
       WeakApp__BaseUrl: http://weakapp:8080
       WeakApp__ApiKey: ${WEAKAPP_API_KEY:?set WEAKAPP_API_KEY in .env}
       RabbitMQ__Host: rabbitmq
@@ -99,6 +110,7 @@ services:
       dockerfile: src/Processor/Dockerfile
     image: midminusapp/processor:local
     environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
       Postgres__Host: postgres
       Postgres__Database: ${POSTGRES_DB:?set POSTGRES_DB in .env}
       Postgres__UserName: ${POSTGRES_USER:?set POSTGRES_USER in .env}

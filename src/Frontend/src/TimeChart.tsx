@@ -2,11 +2,17 @@ import { gql } from '@apollo/client'
 import { useRef, useState } from 'react'
 import { skipToken, useQuery } from '@apollo/client/react'
 import {
+  chartBucket,
   chartsByType,
   fromUtcInputValue,
+  isolatedTimes,
+  skipsIdleTime,
+  timeTicks,
   toUtcInputValue,
+  type ChartBucket,
   type ChartModel,
   type TimeBucketPoint,
+  type UtcRange,
 } from './chartSeries.ts'
 import { formatNumber, formatUtc, metricLabel, seriesLabel } from './labels.ts'
 import { SeriesName } from './MetricName.tsx'
@@ -23,11 +29,17 @@ import {
 } from 'recharts'
 
 const ChartByTimeQuery = gql`
-  query ChartByTime($from: DateTime!, $to: DateTime!, $location: String, $type: String) {
+  query ChartByTime(
+    $from: DateTime!
+    $to: DateTime!
+    $bucket: TimeBucket!
+    $location: String
+    $type: String
+  ) {
     aggregationsByTime(
       from: $from
       to: $to
-      bucket: HOUR
+      bucket: $bucket
       location: $location
       type: $type
     ) {
@@ -43,14 +55,9 @@ type ChartByTimeData = {
   aggregationsByTime: TimeBucketPoint[]
 }
 
-function lineColor(index: number): string {
-  const hue = (index * 47) % 360
-  return `hsl(${hue} 42% 34%)`
-}
-
 function seriesColor(name: string): string {
   const index = (readingPlaces as readonly string[]).indexOf(name)
-  return lineColor(index < 0 ? 0 : index)
+  return `var(--series-${index < 0 ? 0 : index})`
 }
 
 const bucketFormat = new Intl.DateTimeFormat('en-GB', {
@@ -62,9 +69,25 @@ const bucketFormat = new Intl.DateTimeFormat('en-GB', {
   hourCycle: 'h23',
 })
 
-function formatBucket(value: string): string {
-  return bucketFormat.format(new Date(value))
-}
+const hourFormat = new Intl.DateTimeFormat('en-GB', {
+  hour: '2-digit',
+  minute: '2-digit',
+  timeZone: 'UTC',
+  hourCycle: 'h23',
+})
+
+const dayFormat = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric',
+  month: 'short',
+  timeZone: 'UTC',
+})
+
+const fullDayFormat = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'UTC',
+})
 
 type TipRow = {
   dataKey?: unknown
@@ -76,11 +99,8 @@ function axisTicks(plot: ParentNode | null): { value: number; y: number }[] {
     return []
   }
   return [...plot.querySelectorAll('text')].flatMap((node) => {
-    const raw = node.textContent ?? ''
-    if (raw.includes('Dec')) {
-      return []
-    }
-    const value = Number(raw.replace(/,/g, ''))
+    // Time labels such as 07:00 are not numbers and drop out here.
+    const value = Number((node.textContent ?? '').replace(/,/g, ''))
     if (!Number.isFinite(value)) {
       return []
     }
@@ -146,6 +166,7 @@ function ChartTip({
   focus,
   pointerY,
   plot,
+  daily,
 }: {
   active?: boolean
   payload?: readonly TipRow[]
@@ -153,6 +174,7 @@ function ChartTip({
   focus: string | null
   pointerY: number | null
   plot: ParentNode | null
+  daily: boolean
 }) {
   if (!active || !payload?.length) {
     return null
@@ -164,7 +186,11 @@ function ChartTip({
   }
   return (
     <div className="chart-tip">
-      <p>{formatUtc(String(label))}</p>
+      <p>
+        {daily
+          ? `${fullDayFormat.format(Number(label))}, daily average`
+          : formatUtc(new Date(Number(label)).toISOString())}
+      </p>
       <p>
         <span>{seriesLabel(String(chosen.dataKey))}</span>
         <strong>{formatNumber(Number(chosen.value))}</strong>
@@ -173,7 +199,23 @@ function ChartTip({
   )
 }
 
-function TypePlot({ type, model }: { type: string; model: ChartModel }) {
+function TypePlot({
+  type,
+  model,
+  range,
+  bucket,
+}: {
+  type: string
+  model: ChartModel
+  range: UtcRange
+  bucket: ChartBucket
+}) {
+  const daily = bucket.name === 'DAY'
+  const skipIdle = skipsIdleTime(range)
+  // A bucket is drawn at its start, which can be earlier than the chosen time.
+  const from = Math.floor(Date.parse(range.from) / bucket.ms) * bucket.ms
+  const to = Date.parse(range.to)
+  const tickFormat = daily ? dayFormat : skipIdle ? bucketFormat : hourFormat
   const plot = useRef<HTMLDivElement>(null)
   const pointerY = useRef<number | null>(null)
   const [pinned, setPinned] = useState<string | null>(null)
@@ -208,18 +250,21 @@ function TypePlot({ type, model }: { type: string; model: ChartModel }) {
       >
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={model.points} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-            <CartesianGrid stroke="#d5dee8" vertical={false} />
+            <CartesianGrid stroke="var(--line)" vertical={false} />
             <XAxis
-              dataKey="bucketStart"
-              tickFormatter={formatBucket}
+              dataKey="time"
+              type={skipIdle ? 'category' : 'number'}
+              domain={skipIdle ? undefined : [from, to]}
+              ticks={skipIdle ? undefined : timeTicks(from, to)}
+              tickFormatter={(value: number) => tickFormat.format(value)}
               minTickGap={28}
-              tick={{ fill: '#5c6b7c', fontSize: 12, fontFamily: 'Century Gothic, Futura, sans-serif' }}
+              tick={{ fill: 'var(--muted)', fontSize: 12, fontFamily: 'var(--font-ui)' }}
               axisLine={false}
               tickLine={false}
             />
             <YAxis
               domain={type === 'motion' ? [0, 1] : [0, 'auto']}
-              tick={{ fill: '#5c6b7c', fontSize: 12, fontFamily: 'Century Gothic, Futura, sans-serif' }}
+              tick={{ fill: 'var(--muted)', fontSize: 12, fontFamily: 'var(--font-ui)' }}
               axisLine={false}
               tickLine={false}
               width={48}
@@ -233,11 +278,13 @@ function TypePlot({ type, model }: { type: string; model: ChartModel }) {
                   focus={focus}
                   pointerY={pointerY.current}
                   plot={plot.current}
+                  daily={daily}
                 />
               )}
             />
             {model.series.map((name) => {
               const dimmed = focus !== null && focus !== name
+              const alone = isolatedTimes(model.points, name)
               return (
                 <Area
                   key={name}
@@ -245,11 +292,25 @@ function TypePlot({ type, model }: { type: string; model: ChartModel }) {
                   dataKey={name}
                   baseValue={0}
                   fill={seriesColor(name)}
-                  fillOpacity={dimmed ? 0.03 : focus === name ? 0.28 : 0.1}
+                  // Several translucent fills add up to a grey block, so only one line gets a fill.
+                  fillOpacity={focus === name ? 0.28 : model.series.length === 1 ? 0.12 : 0}
                   stroke={seriesColor(name)}
                   strokeWidth={focus === name ? 3 : 2}
                   strokeOpacity={dimmed ? 0.2 : 1}
-                  dot={false}
+                  dot={({ key, cx, cy, payload }) =>
+                    alone.has(payload.time) ? (
+                      <circle
+                        key={key}
+                        cx={cx}
+                        cy={cy}
+                        r={3.5}
+                        fill={seriesColor(name)}
+                        opacity={dimmed ? 0.2 : 1}
+                      />
+                    ) : (
+                      <g key={key} />
+                    )
+                  }
                   connectNulls={false}
                   style={{ cursor: 'pointer' }}
                   onMouseEnter={() => setHovered(name)}
@@ -290,16 +351,20 @@ export default function TimeChart({
   filters: ReadingFilters
 }) {
   const { range } = interval
+  const bucket: ChartBucket | null = range ? chartBucket(range) : null
+  const skipIdle = range !== null && skipsIdleTime(range)
   const chart = useQuery<ChartByTimeData>(
     ChartByTimeQuery,
-    range
+    range && bucket
       ? {
           variables: {
             from: range.from,
             to: range.to,
+            bucket: bucket.name,
             location: optionalFilter(filters.location),
             type: optionalFilter(filters.type),
           },
+          fetchPolicy: 'cache-and-network',
           notifyOnNetworkStatusChange: false,
         }
       : skipToken,
@@ -308,13 +373,19 @@ export default function TimeChart({
   const loading =
     interval.waiting || (range !== null && chart.loading && chart.data === undefined)
   const error = interval.error ?? (chart.data === undefined ? chart.error : undefined)
-  const charts = chart.data ? chartsByType(chart.data.aggregationsByTime, readingTypes) : []
+  const charts = chart.data
+    ? chartsByType(
+        chart.data.aggregationsByTime,
+        readingTypes,
+        skipIdle ? Number.POSITIVE_INFINITY : bucket?.ms,
+      )
+    : []
   const empty = !loading && !error && (interval.newestEmpty || charts.length === 0)
 
   return (
     <section className="panel-chart" aria-labelledby="chart" aria-busy={loading}>
       <div className="section-head">
-        <h2 id="chart">Chart</h2>
+        <h2 id="chart">Through the day</h2>
         {range ? (
           <div className="chart-range">
             <label>
@@ -344,6 +415,13 @@ export default function TimeChart({
           </div>
         ) : null}
       </div>
+      {skipIdle && charts.length > 0 ? (
+        <p className="status">
+          {bucket?.name === 'DAY'
+            ? 'Daily averages. Days without readings are skipped.'
+            : 'Hourly averages. Hours without readings are skipped.'}
+        </p>
+      ) : null}
       {loading ? <p className="status">Loading</p> : null}
       {!loading && error ? (
         <p className="status error" role="alert">
@@ -351,10 +429,10 @@ export default function TimeChart({
         </p>
       ) : null}
       {empty ? <p className="status">No readings</p> : null}
-      {!loading && !error && charts.length > 0 ? (
+      {!loading && !error && range && bucket && charts.length > 0 ? (
         <div className={charts.length > 1 ? 'chart-grid' : undefined}>
           {charts.map((item) => (
-            <TypePlot key={item.type} type={item.type} model={item.model} />
+            <TypePlot key={item.type} type={item.type} model={item.model} range={range} bucket={bucket} />
           ))}
         </div>
       ) : null}

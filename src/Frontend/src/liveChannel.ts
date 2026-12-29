@@ -1,5 +1,14 @@
 export type LiveStatus = 'connecting' | 'live' | 'reconnecting' | 'offline'
 
+export function liveLocation(payload: unknown): string | null {
+  if (typeof payload !== 'object' || payload === null) {
+    return null
+  }
+  const record = payload as Record<string, unknown>
+  const value = record.location ?? record.Location
+  return typeof value === 'string' && value.trim() !== '' ? value : null
+}
+
 export function liveStatusText(status: LiveStatus): string {
   if (status === 'live') {
     return 'Live'

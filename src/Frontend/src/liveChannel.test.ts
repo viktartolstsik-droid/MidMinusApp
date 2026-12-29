@@ -1,10 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { debounce, liveStatusText } from './liveChannel.ts'
+import { debounce, liveLocation, liveStatusText } from './liveChannel.ts'
 
 describe('live status text', () => {
   it('says when the channel is down', () => {
     expect(liveStatusText('offline')).toBe('Live updates unavailable')
     expect(liveStatusText('reconnecting')).toBe('Live updates reconnecting')
+  })
+})
+
+describe('live location', () => {
+  it('reads the room from a reading notice', () => {
+    expect(liveLocation({ location: 'Kitchen', type: 'energy' })).toBe('Kitchen')
+    expect(liveLocation({ Location: 'Office' })).toBe('Office')
+  })
+
+  it('ignores a notice without a room', () => {
+    expect(liveLocation(null)).toBeNull()
+    expect(liveLocation({ location: '  ' })).toBeNull()
+    expect(liveLocation({ type: 'motion' })).toBeNull()
   })
 })
 

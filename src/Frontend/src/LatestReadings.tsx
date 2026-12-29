@@ -1,5 +1,7 @@
 import { gql } from '@apollo/client'
 import { useQuery } from '@apollo/client/react'
+import { useEffect, useRef, useState } from 'react'
+import { changedMetricKeys, metricKey, snapshotValues } from './changedMetrics.ts'
 import { formatMotion, formatNumber, formatUtc } from './labels.ts'
 import { MetricName } from './MetricName.tsx'
 import { pickLatest, type ReadingRow } from './pickLatest.ts'
@@ -30,6 +32,8 @@ type RoomCard = {
   updatedAt: string
   metrics: ReadingRow[]
 }
+
+const highlightMs = 1400
 
 function roomCards(rows: ReadingRow[]): RoomCard[] {
   const byPlace = new Map<string, ReadingRow[]>()
@@ -63,18 +67,59 @@ function metricValue(row: ReadingRow): string {
   return row.type === 'motion' ? formatMotion(row.value) : formatNumber(row.value)
 }
 
+function placeTone(location: string): number {
+  const index = (readingPlaces as readonly string[]).indexOf(location)
+  return index < 0 ? 0 : index
+}
+
 export default function LatestReadings({ filters }: { filters: ReadingFilters }) {
   const { loading, error, data } = useQuery<LatestReadingsData>(LatestReadingsQuery, {
     variables: { where: readingWhere(filters) },
+    // Live updates refresh only the open tab, so a reopened tab has to ask the server again.
+    fetchPolicy: 'cache-and-network',
     notifyOnNetworkStatusChange: false,
   })
-  const rooms = data ? roomCards(pickLatest(data.readings.nodes)) : []
+  const latest = data ? pickLatest(data.readings.nodes) : []
+  const rooms = data ? roomCards(latest) : []
   const waiting = loading && data === undefined
   const failed = Boolean(error) && data === undefined
+  const seen = useRef(new Map<string, number>())
+  const highlightTimer = useRef<number | undefined>(undefined)
+  const [changed, setChanged] = useState<ReadonlySet<string>>(new Set())
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimer.current !== undefined) {
+        window.clearTimeout(highlightTimer.current)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!data) {
+      return
+    }
+    const next = snapshotValues(pickLatest(data.readings.nodes))
+    const moved = changedMetricKeys(seen.current, next)
+    for (const [key, value] of next) {
+      seen.current.set(key, value)
+    }
+    if (moved.size === 0) {
+      return
+    }
+    setChanged(moved)
+    if (highlightTimer.current !== undefined) {
+      window.clearTimeout(highlightTimer.current)
+    }
+    highlightTimer.current = window.setTimeout(() => {
+      setChanged(new Set())
+      highlightTimer.current = undefined
+    }, highlightMs)
+  }, [data])
 
   return (
     <section className="panel-latest" aria-labelledby="latest" aria-busy={waiting}>
-      <h2 id="latest">Latest</h2>
+      <h2 id="latest">Latest in each room</h2>
       {waiting ? <p className="status">Loading</p> : null}
       {failed ? (
         <p className="status error" role="alert">
@@ -87,17 +132,28 @@ export default function LatestReadings({ filters }: { filters: ReadingFilters })
       {!waiting && !failed && rooms.length > 0 ? (
         <div className="room-grid">
           {rooms.map((room) => (
-            <article className="room-card" key={room.location}>
+            <article className={`room-card place-${placeTone(room.location)}`} key={room.location}>
               <h3>{room.location}</h3>
               <ul>
-                {room.metrics.map((row) => (
-                  <li key={row.id} className={row.type === 'motion' ? 'is-motion' : undefined}>
-                    <span className="metric-name">
-                      <MetricName type={row.type} />
-                    </span>
-                    <strong>{metricValue(row)}</strong>
-                  </li>
-                ))}
+                {room.metrics.map((row) => {
+                  const key = metricKey(row.location, row.type)
+                  return (
+                    <li
+                      key={row.type}
+                      className={[
+                        row.type === 'motion' ? 'is-motion' : '',
+                        changed.has(key) ? 'is-changed' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ') || undefined}
+                    >
+                      <span className="metric-name">
+                        <MetricName type={row.type} />
+                      </span>
+                      <strong>{metricValue(row)}</strong>
+                    </li>
+                  )
+                })}
               </ul>
               {room.updatedAt ? <time dateTime={room.updatedAt}>{formatUtc(room.updatedAt)}</time> : null}
             </article>

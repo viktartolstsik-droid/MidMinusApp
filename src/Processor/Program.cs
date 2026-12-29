@@ -46,6 +46,7 @@ builder.Services.AddOptions<NotificationOptions>()
     .Validate(o => o.QueueCapacity is >= 1 and <= 10_000, "Notification:QueueCapacity must be from 1 to 10000.")
     .ValidateOnStart();
 
+builder.Services.AddTracing(builder.Configuration);
 builder.Services.AddRabbitMqConsumer();
 builder.Services.AddReadingsDatabase();
 builder.Services.AddReadingNotifier();

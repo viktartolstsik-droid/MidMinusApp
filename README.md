@@ -51,6 +51,7 @@ docker compose up --build -d --wait
 | GraphQL | [localhost:5001/graphql](http://localhost:5001/graphql) |
 | REST | [localhost:5001/api/readings/latest](http://localhost:5001/api/readings/latest) |
 | RabbitMQ | [localhost:15672](http://localhost:15672) |
+| Jaeger, путь показаний | [localhost:16686](http://localhost:16686) |
 
 <details>
 <summary><b>Настройки и пароли</b></summary>
@@ -82,7 +83,7 @@ docker compose down -v   # остановить и удалить все дан�
 
 - **Долго нет данных.** Посмотрите `docker compose logs -f ingestor`. Ошибки 429 и 5xx от WeakApp — это нормально, опрос продолжится сам.
 - **Контейнер не становится healthy.** `docker compose ps` покажет какой, а `docker compose logs <сервис>` — почему.
-- **Порт занят.** Стенду нужны порты 3000, 5001, 5002, 5432, 5672, 8080 и 15672.
+- **Порт занят.** Стенду нужны порты 3000, 5001, 5002, 5432, 5672, 8080, 15672 и 16686.
 - **GraphQL не загрузил схему.** В Connection Settings укажите endpoint `http://localhost:5001/graphql` и схему `http://localhost:5001/graphql?sdl`.
 
 </details>
@@ -108,6 +109,8 @@ flowchart LR
 | [GraphQL](src/GraphQL) | Отдаёт показания и сводки через GraphQL и REST | .NET, Hot Chocolate |
 | [Notification](src/Notification) | Сообщает дашборду о новых записях | .NET, SignalR |
 | [Frontend](src/Frontend) | Показывает комнаты, графики и сводки | React, Apollo, Recharts |
+
+Путь каждого опроса виден в [Jaeger](http://localhost:16686): выберите сервис `ingestor` и нажмите Find Traces. На одной шкале времени будут запрос к WeakApp с повторами, отправка в очередь и запись в базу. Jaeger помнит последние 500 путей и забывает их после перезапуска.
 
 ## Экраны
 

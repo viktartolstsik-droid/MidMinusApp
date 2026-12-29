@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Options;
 
 namespace Ingestor;
@@ -31,6 +32,9 @@ public sealed class PollingWorker(
 
     internal async Task PollOnceAsync(long cycle, CancellationToken stoppingToken)
     {
+        using var activity = Tracing.Source.StartActivity("poll weakapp");
+        activity?.SetTag("poll.cycle", cycle);
+
         try
         {
             // Typed HttpClient is resolved per cycle so the factory can rotate its handler.
@@ -38,9 +42,13 @@ public sealed class PollingWorker(
             var client = scope.ServiceProvider.GetRequiredService<WeakAppClient>();
 
             var result = await client.GetMetersAsync(stoppingToken);
+            activity?.SetTag("poll.outcome", result.Outcome.ToString());
+            activity?.SetTag("poll.retries", result.RetryCount);
+            activity?.SetTag("poll.circuit", result.CircuitState);
 
             if (!result.IsSuccess)
             {
+                activity?.SetStatus(ActivityStatusCode.Error, result.Outcome.ToString());
                 logger.LogWarning(
                     "Poll cycle {Cycle} failed: {Outcome}, HTTP status {StatusCode}, retries {RetryCount}, circuit {CircuitState}",
                     cycle, result.Outcome, result.StatusCode, result.RetryCount, result.CircuitState);
@@ -48,6 +56,7 @@ public sealed class PollingWorker(
             }
 
             var mapped = ReadingMapper.Map(result.Meters, DateTimeOffset.UtcNow);
+            activity?.SetTag("poll.messages", mapped.Messages.Count);
 
             if (mapped.Messages.Count > 0)
             {
@@ -57,6 +66,7 @@ public sealed class PollingWorker(
                 }
                 catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
                 {
+                    activity?.SetStatus(ActivityStatusCode.Error, "Publishing failed");
                     logger.LogError(
                         ex,
                         "Poll cycle {Cycle}: publishing {MessageCount} messages failed, HTTP status {StatusCode}, retries {RetryCount}, circuit {CircuitState}, next cycle retries",
@@ -90,6 +100,7 @@ public sealed class PollingWorker(
         }
         catch (Exception ex)
         {
+            activity?.SetStatus(ActivityStatusCode.Error, ex.GetType().Name);
             logger.LogError(ex, "Poll cycle {Cycle} failed unexpectedly", cycle);
         }
     }

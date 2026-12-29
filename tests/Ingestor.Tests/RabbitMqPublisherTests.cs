@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using Contracts;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -83,6 +85,35 @@ public sealed class RabbitMqPublisherTests(RabbitMqFixture rabbit) : IClassFixtu
         // Only durability differs here, so the refusal proves the dead-letter queue is durable.
         await Assert.ThrowsAsync<OperationInterruptedException>(() =>
             DeclareAsync(connection, deadLetterQueue, durable: false, arguments: null));
+    }
+
+    [Fact]
+    public async Task Publish_CarriesTheCurrentTraceInMessageHeaders()
+    {
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name is Tracing.SourceName or RabbitMQActivitySource.PublisherSourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        var queue = $"test.{Guid.NewGuid():N}";
+        string traceId;
+        await using (var publisher = CreatePublisher(rabbit.Container.Hostname, rabbit.Container.GetMappedPublicPort(5672), queue))
+        {
+            using var poll = Tracing.Source.StartActivity("poll");
+            Assert.NotNull(poll);
+            traceId = poll.TraceId.ToHexString();
+            await publisher.PublishAsync([Message("Kitchen")], CancellationToken.None);
+        }
+
+        await using var connection = await ConnectAsync();
+        await using var channel = await connection.CreateChannelAsync();
+        var delivery = await channel.BasicGetAsync(queue, autoAck: true);
+
+        Assert.NotNull(delivery?.BasicProperties.Headers);
+        var traceParent = Encoding.UTF8.GetString(Assert.IsType<byte[]>(delivery.BasicProperties.Headers["traceparent"]));
+        Assert.Contains(traceId, traceParent, StringComparison.Ordinal);
     }
 
     [Fact]

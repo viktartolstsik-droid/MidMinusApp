@@ -36,6 +36,7 @@ builder.Services.AddOptions<RabbitMqOptions>()
     .Validate(o => o.ConnectTimeout > TimeSpan.Zero, "RabbitMQ:ConnectTimeout must be positive.")
     .ValidateOnStart();
 
+builder.Services.AddTracing(builder.Configuration);
 builder.Services.AddWeakAppClient();
 builder.Services.AddRabbitMqPublisher();
 builder.Services.AddHostedService<PollingWorker>();

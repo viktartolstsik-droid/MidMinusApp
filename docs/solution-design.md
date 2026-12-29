@@ -40,7 +40,7 @@
 **Out of scope** (не обязательный минимум D3S1; разделы **Bonus Points** и **Optional** в задании):
 
 - Polyglot-архитектура (сервисы на разных языках).
-- Metrics stack (OpenTelemetry, Prometheus, Grafana).
+- Metrics stack (Prometheus, Grafana). Трассировка OpenTelemetry добавлена после MVP (§8).
 - Auto-deployment в production (mock-скрипт деплоя — только как бонус).
 - Swagger/GraphQL Playground, StyleCop, SonarQube и «no warnings in IDE/SonarQube» — как бонусные цели качества, не блокирующие MVP.
 - Secure communication между микросервисами (mTLS и т.п.).
@@ -63,7 +63,7 @@
 | **ADR-06** | **Read/write split**: write path (Ingestor → Queue → Processor → DB); read path только **Frontend → GraphQL → DB** | UI не зависит от WeakApp и очереди; Ingestor не пишет в БД напрямую — сохраняется decoupling | Модели сообщений и GraphQL-типов должны сходиться на схеме БД; задержка «источник → UI» ≥ время очереди + обработки |
 | **ADR-07** | **React + TypeScript**, **Apollo Client**, **Recharts** (или аналог), **@microsoft/signalr** | D3S1 допускает React/Angular; сильная экосистема GraphQL и charts; официальный SignalR client | Angular не выбран; больше freedom в структуре SPA — нужна дисциплина в layout/state |
 | **ADR-08** | Live updates: **Processor → Notification (HTTP)** после persist; **SignalR hub → Frontend** | Соответствует dynamic-диаграмме в C4; быстрее второго топика; проще трассировать в dev | Связность Processor–Notification; при недоступности Notification данные в БД есть, push может пропасть |
-| **ADR-09** | **Polly** на HTTP-клиенте Ingestor; **Serilog** structured logging везде | Явная устойчивость к нестабильному WeakApp; требование D3S1 по логированию; единый формат в compose logs | Без OpenTelemetry/Prometheus (out of scope) — observability в основном через logs |
+| **ADR-09** | **Polly** на HTTP-клиенте Ingestor; **Serilog** structured logging везде | Явная устойчивость к нестабильному WeakApp; требование D3S1 по логированию; единый формат в compose logs | Без Prometheus (out of scope) — observability через logs и трассы пути записи (§8) |
 
 ---
 
@@ -437,13 +437,15 @@ Reverse proxy на MVP не обязателен: browser ходит на опу
 
 ## 8. Observability
 
-Prometheus/Grafana/OTel — **out of scope** (§1.3). Фокус: structured logs + health endpoints + корреляция через `TraceId` / `MessageId` в логах.
+Prometheus/Grafana — **out of scope** (§1.3). Фокус: structured logs + health endpoints + корреляция через `MessageId` в логах + трассы OpenTelemetry для пути WeakApp → Ingestor → RabbitMQ → Processor → PostgreSQL.
+
+Контекст трассы едет в заголовке сообщения `traceparent`; тело `RawReadingMessage` не меняется. Сервисы отправляют трассы, только если задан `OTEL_EXPORTER_OTLP_ENDPOINT`. Недоступный Jaeger не останавливает запись показаний. GraphQL, Notification и frontend в трассы не входят.
 
 | Layer | Tool / Library | What is captured |
 |---|---|---|
 | **Logs** | **Serilog** (Console sink; optional JSON formatter) | Poll attempts, HTTP status WeakApp, publish/consume, SQL errors, SignalR connect/disconnect, circuit breaker state |
 | **Metrics** | — (bonus not planned) | При необходимости позже: request duration, queue depth |
-| **Traces** | — | `MessageId` / `ReadingId` в log scope для сквозного поиска в compose logs |
+| **Traces** | **OpenTelemetry** → **Jaeger** (в памяти, последние 500 трасс) | Опрос, каждая попытка HTTP, publish, deliver, запись в БД; `MessageId` в span и в log scope связывает трассу с логами |
 | **Health** | ASP.NET Core **Health Checks** | `/health` liveness; `/ready` — DB (Gateway, Processor), RabbitMQ (Ingestor, Processor) |
 
 ---

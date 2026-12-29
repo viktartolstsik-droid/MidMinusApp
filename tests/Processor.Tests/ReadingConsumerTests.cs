@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.WebSockets;
 using System.Text;
@@ -67,6 +69,44 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
             Assert.True(logger.Contains($"readingId {row.Id}"));
             Assert.True(logger.Contains($"Acked messageId {message.MessageId}"));
             Assert.Null(await PeekDeadLetterAsync(queue));
+        }
+        finally
+        {
+            await consumer.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Delivery_ContinuesTheTraceFromMessageHeaders()
+    {
+        var traceId = ActivityTraceId.CreateRandom();
+        var finished = new ConcurrentQueue<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name is Tracing.SourceName or RabbitMQActivitySource.SubscriberSourceName or "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = finished.Enqueue,
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        var queue = $"test.{Guid.NewGuid():N}";
+        var message = Sample($"Kitchen:energy:{Guid.NewGuid():N}", "energy", IngestedAt, 12m);
+        await using var provider = await CreateDatabaseAsync();
+        var consumer = CreateConsumer(queue, new CollectingLogger<ReadingConsumer>(), provider);
+        await consumer.StartAsync(CancellationToken.None);
+        try
+        {
+            await WaitUntilAsync(() => consumer.IsConnected);
+            await PublishAsync(queue, Serialize(message), new Dictionary<string, object?>
+            {
+                ["traceparent"] = $"00-{traceId}-{ActivitySpanId.CreateRandom()}-01",
+            });
+
+            await WaitUntilAsync(() => finished.Any(activity => activity.TraceId == traceId && activity.OperationName == "store reading"));
+            var store = finished.Single(activity => activity.TraceId == traceId && activity.OperationName == "store reading");
+            Assert.Equal("Stored", store.GetTagItem("reading.result"));
+            Assert.Equal(message.MessageId.ToString(), store.GetTagItem("messaging.message.id"));
+            Assert.Contains(finished, activity => activity.Source.Name == "Npgsql" && activity.ParentSpanId == store.SpanId);
         }
         finally
         {
@@ -434,11 +474,11 @@ public sealed class ReadingConsumerTests(RabbitMqFixture rabbit, PostgresFixture
         return Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    private async Task PublishAsync(string queue, byte[] body)
+    private async Task PublishAsync(string queue, byte[] body, Dictionary<string, object?>? headers = null)
     {
         await using var connection = await ConnectAsync();
         await using var channel = await connection.CreateChannelAsync();
-        await channel.BasicPublishAsync(string.Empty, queue, mandatory: false, new BasicProperties(), body);
+        await channel.BasicPublishAsync(string.Empty, queue, mandatory: false, new BasicProperties { Headers = headers }, body);
     }
 
     private Task<IConnection> ConnectAsync() =>

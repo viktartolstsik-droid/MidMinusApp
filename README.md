@@ -148,5 +148,4 @@ npm test
 
 - [Solution Design](docs/solution-design.md) — решения, контракты и схема базы
 - [Архитектура C4](docs/architecture-c4.md) — схемы от общего вида до контейнеров
-- [Исследование WeakApp](docs/weakapp-research.md) — как именно сбоит источник
 - [Roadmap](docs/ROADMAP.md) — как работа разбита на задачи
